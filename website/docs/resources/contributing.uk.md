@@ -1,5 +1,7 @@
 # Внесок та підтримка
 
+[Ліцензійна угода учасника (CLA)](https://github.com/Yamato-Security/WELA/blob/main/CONTRIBUTING.md#how-to-sign)
+
 ## Внески
 
 Ми будемо раді будь-якій формі внеску.

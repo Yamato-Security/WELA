@@ -70,6 +70,7 @@ The previous single-page README is preserved unchanged:
 
 Contributions and bug reports are welcome — see
 [Contributing & Support](https://yamato-security.github.io/WELA/resources/contributing/).
+[Read the contributor guide and sign the organization CLA](CONTRIBUTING.md#how-to-sign).
 WELA is released under the [MIT license](LICENSE).
 
 ---
