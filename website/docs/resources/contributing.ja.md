@@ -1,5 +1,7 @@
 # 貢献とサポート
 
+[コントリビューターライセンス契約 (CLA)](https://github.com/Yamato-Security/WELA/blob/main/CONTRIBUTING.md#how-to-sign)
+
 ## 貢献
 
 わたしたちは、どんな形でも貢献を歓迎します。
