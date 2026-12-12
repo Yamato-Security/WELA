@@ -2410,7 +2410,11 @@ function Set-WelaIisW3cLogging {
             if (-not $Describe) { Add-WelaIisResult $Results $scope.Id $(if ($scope.Status -eq 'Blocked') { 'Blocked' } else { 'Failed' }) $scope.Diagnostic }
             continue
         }
-        if ($Describe) { "IIS $($scope.Id): add $(@($scope.Missing) -join ', ') (existing values are kept)"; continue }
+        if ($Describe) {
+            if ($scope.PSObject.Properties['App']) { "IIS $($scope.Id): set dontLog=false, selectiveLogging=LogAll" }
+            else { "IIS $($scope.Id): $(@($scope.Missing) -join ', ') (other log fields are kept)" }
+            continue
+        }
         try {
             $fresh = Get-WelaIisScopeState $scope
             if (Test-WelaIisScopeCompliant $fresh) { Add-WelaIisResult $Results $scope.Id 'AlreadyCompliant' 'Already configured'; continue }
