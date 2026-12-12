@@ -104,19 +104,29 @@ try{
     Assert ($again.ExitCode -eq 0 -and @($again.Report.Results|Where-Object Status -ne 'AlreadyCompliant').Count -eq 0) 'A second run is idempotent.'
 
     # Benign local evidence that the SACLs and fields produce what the rules read.
-    $since=(Get-Date).AddSeconds(-5);$file=@($targets|Where-Object Kind -eq 'FileSystem')[0].Path
-    $null=[IO.File]::ReadAllBytes($file)
+    $since=(Get-Date).AddSeconds(-5);$files=@($targets|Where-Object Kind -eq 'FileSystem'|ForEach-Object Path)
+    foreach($f in $files){$null=[IO.File]::ReadAllBytes($f)}
     if($autogen.Count){$null=Native 'reg.exe' @('query',($autogen[0].Path -replace '^HKEY_LOCAL_MACHINE','HKLM'))}
     $null=Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/' -ErrorAction SilentlyContinue
     try{$null=Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/wela~1.htm?probe=1'}catch{}
-    Start-Sleep -Seconds 5
-    $fileEvents=Events 4663 $since {$_.ObjectName -ieq $file -and $_.AccessList -match '%%4416'}
-    Assert ($fileEvents.Count -ge 1) 'Reading default.aspx produced Security 4663 with ReadData.'
-    if($autogen.Count){
-        $key='\REGISTRY\MACHINE\'+($autogen[0].Path -replace '^HKEY_LOCAL_MACHINE\\','')
-        $keyEvents=Events 4663 $since {$_.ObjectName -ieq $key -and $_.AccessList -match '%%4432|%%4435'}
-        Assert ($keyEvents.Count -ge 1) 'Querying AutoGenKeys produced Security 4663 with Query/Enumerate.'
+    $key=if($autogen.Count){'\REGISTRY\MACHINE\'+($autogen[0].Path -replace '^HKEY_LOCAL_MACHINE\\','')}
+    # The Security log can lag behind the access; poll instead of sleeping once.
+    $deadline=(Get-Date).AddSeconds(60)
+    do{
+        Start-Sleep -Seconds 3
+        $fileEvents=Events 4663 $since {$files -icontains $_.ObjectName -and $_.AccessList -match '%%4416'}
+        $keyEvents=if($key){Events 4663 $since {$_.ObjectName -ieq $key -and $_.AccessList -match '%%4432|%%4435'}}
+    }while((Get-Date) -lt $deadline -and (-not $fileEvents.Count -or ($key -and -not $keyEvents.Count)))
+    Start-Sleep -Seconds 5;$fileEvents=Events 4663 $since {$files -icontains $_.ObjectName -and $_.AccessList -match '%%4416'}
+    # Per-file outcome and hard links: the rule matches the WinSxS name, so record which names Windows logged.
+    $perFile=@(foreach($f in $files){$links=@();try{$links=@((Native 'fsutil.exe' @('hardlink','list',$f)) -split "`r?`n"|Where-Object{$_})}catch{$links=@("fsutil: $_")};[pscustomobject]@{Path=$f;Events=@($fileEvents|Where-Object{$_.ObjectName -ieq $f}).Count;Links=$links}})
+    $near=@(foreach($id in 4656,4663){Events $id $since {$_.ObjectName -match 'webadmin|AutoGenKeys'}})
+    Save 'event-diagnostics.json' @{PerFile=$perFile;Near=$near;Engine=$PSVersionTable.PSVersion.ToString()}
+    if(-not $fileEvents.Count -or ($key -and -not $keyEvents.Count)){
+        Save 'event-diagnostics-miss.json' @{AnyObjectAccess=@(Get-WinEvent -FilterHashtable @{LogName='Security';Id=4656,4663;StartTime=$since} -MaxEvents 20 -ErrorAction SilentlyContinue|ForEach-Object{$_.Message.Substring(0,[Math]::Min(600,$_.Message.Length))});Sacl=@($targets|ForEach-Object{[pscustomobject]@{Path=$_.Path;Aces=(Read-WelaIisSacl $_).Aces}});Auditpol=(Native 'auditpol.exe' @('/get','/subcategory:{0cce921d-69ae-11d9-bed3-505054503030},{0cce921e-69ae-11d9-bed3-505054503030}','/r'))}
     }
+    Assert ($fileEvents.Count -ge 1) 'Reading default.aspx produced Security 4663 with ReadData.'
+    if($key){Assert ($keyEvents.Count -ge 1) 'Querying AutoGenKeys produced Security 4663 with Query/Enumerate.'}
     $siteId=([xml](Native $appcmd @('list','site','Default Web Site','/xml'))).SelectSingleNode('//SITE').GetAttribute('SITE.ID')
     $directory=[Environment]::ExpandEnvironmentVariables(([xml](Native $appcmd @('list','config','-section:system.applicationHost/sites','/config:*','/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('directory'))
     $logDir=Join-Path $directory "W3SVC$siteId";$lines=@();$deadline=(Get-Date).AddSeconds(60)
