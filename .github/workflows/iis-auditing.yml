@@ -1,0 +1,44 @@
+name: IIS exploit detection auditing
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'WELA.ps1'
+      - 'tests/IisAuditing*'
+      - '.github/workflows/iis-auditing.yml'
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  iis-auditing:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        engine: [powershell, pwsh]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: IIS auditing tests in Windows PowerShell 5.1
+        if: matrix.engine == 'powershell'
+        shell: powershell
+        run: |
+          ./tests/IisAuditing.Tests.ps1
+          ./tests/IisAuditing.Cli.Tests.ps1
+          ./tests/IisAuditing.Windows.Tests.ps1 -AllowDisposableAuditWrite
+      - name: IIS auditing tests in PowerShell 7
+        if: matrix.engine == 'pwsh'
+        shell: pwsh
+        run: |
+          ./tests/IisAuditing.Tests.ps1
+          ./tests/IisAuditing.Cli.Tests.ps1
+          ./tests/IisAuditing.Windows.Tests.ps1 -AllowDisposableAuditWrite
+      - name: Keep the originals, command output, evidence and cleanup state
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iis-auditing-${{ matrix.os }}-${{ matrix.engine }}
+          path: ${{ runner.temp }}/wela-iis-auditing-*/
+          if-no-files-found: error
