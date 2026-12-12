@@ -27,7 +27,10 @@ Configure requires an administrator. `-IisAuditControl` selects one or more of t
 | `Sacl` | One explicit `Everyone` success audit ACE on each **existing** target. `HKLM\SOFTWARE\Microsoft\ASP.NET\<version>\AutoGenKeys` (and the `WOW6432Node` copy) gets `QueryValues, EnumerateSubKeys` for the key and its subkeys. Each `default.aspx` directly inside a `%SystemRoot%\WinSxS\*aspnet_webadmin*` directory gets `ReadData`. Missing keys and files are never created. |
 | `W3cLogging` | Missing settings only, through `appcmd.exe`. Logging stays `W3C`, enabled and written to a file (`logTargetW3C` gains `File`; `ETW` is kept). The eight fields are added to `siteDefaults`, or to `centralW3CLogFile` in central W3C mode, and to any site that overrides them; existing fields stay in order. `httpLogging` is set to `dontLog=false` and `selectiveLogging=LogAll` at server level and for any application that overrides it. |
 
-Central **binary** logging writes no W3C text logs. It is reported as `Blocked` and not changed: switching `centralLogFileMode` changes where every site logs, so do it deliberately.
+Two states are reported as `Blocked` and not changed, because fixing them changes more than logging fields:
+
+- The IIS **HTTP Logging** role service (`HttpLoggingModule`) is not installed or not enabled. Without it, IIS writes no site logs whatever the `logFile` settings say. Install it with `Install-WindowsFeature Web-Http-Logging` or the DISM feature `IIS-HttpLogging`.
+- Central **binary** logging writes no W3C text logs. Switching `centralLogFileMode` changes where every site logs, so do it deliberately.
 
 The SACL write uses the same native writer as [`targeted-sacl`](selected-sacl-configuration.md). It opens the object by handle (refusing links, reparse points and redirected file paths), compares the identity and descriptor with the journaled read, and sets only the SACL, appending one ACE. The owner, group, DACL and existing audit entries are preserved. On the `AutoGenKeys` keys, Windows propagates the inheritable ACE to the existing per-identity subkeys; that propagation is not separately snapshotted.
 

@@ -55,7 +55,15 @@ function Events([int]$Id,[datetime]$Since,[scriptblock]$Match){
 
 # The fixture installs IIS with ASP.NET 4.x and owns only the settings it records below.
 $installed=Test-Path -LiteralPath $appcmd
-if(-not $installed){$null=Native 'dism.exe' @('/online','/enable-feature','/all','/norestart','/featurename:IIS-WebServerRole','/featurename:IIS-WebServer','/featurename:IIS-HttpLogging','/featurename:IIS-DefaultDocument','/featurename:IIS-StaticContent','/featurename:IIS-HttpErrors','/featurename:IIS-ASPNET45') @(0,3010)}
+$preModule=@()
+if($installed){
+    # Hosted images ship IIS. Record whether its HTTP Logging role service is present before ensuring it.
+    $pre=Public 'preinstall-audit' @()
+    Assert ($pre.ExitCode -eq 0) 'Audit runs on the image as shipped.'
+    $preModule=@($pre.Report.Plan.W3c.Scopes|Where-Object Id -eq 'IisLogging/Module')
+    if($preModule.Count){Assert ($preModule[0].Status -ceq 'Blocked' -and @($pre.Report.Rules|Where-Object{$_.Id -like 'kumade-*' -and $_.State -ceq 'PrerequisitesMissing'}).Count -eq 2) 'A missing HTTP Logging role service blocks the W3C rules.'}
+}
+$null=Native 'dism.exe' @('/online','/enable-feature','/all','/norestart','/featurename:IIS-WebServerRole','/featurename:IIS-WebServer','/featurename:IIS-HttpLogging','/featurename:IIS-DefaultDocument','/featurename:IIS-StaticContent','/featurename:IIS-HttpErrors','/featurename:IIS-ASPNET45') @(0,3010)
 Start-Service W3SVC
 # Start a worker first: ASP.NET creates AutoGenKeys for an application pool identity when the pool starts.
 try{$null=Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/' -TimeoutSec 60}catch{Write-Host "Warm-up request: $_"}
@@ -66,7 +74,7 @@ $originalPrecedence=Get-WelaRegistryState 'HKLM:\SYSTEM\CurrentControlSet\Contro
 Assert (-not $originalPrecedence.ValueExists -or ($originalPrecedence.Type -ceq 'DWord' -and $originalPrecedence.Value -in 0,1)) 'Unknown original precedence is preserved.'
 $targets=@(Get-WelaIisSaclTargets)
 $originalSacl=@{};foreach($t in $targets){$originalSacl[$t.Path]=(Read-WelaIisSacl $t).DescriptorBase64}
-Save 'original.json' @{PreinstalledIis=$installed;Masks=$originalMasks;Precedence=$originalPrecedence;Targets=$targets;Descriptors=$originalSacl;Engine=$PSVersionTable.PSVersion.ToString();Build=[Environment]::OSVersion.Version.ToString();Commit=$env:GITHUB_SHA}
+Save 'original.json' @{PreinstalledIis=$installed;PreinstallModuleScope=$preModule;Masks=$originalMasks;Precedence=$originalPrecedence;Targets=$targets;Descriptors=$originalSacl;Engine=$PSVersionTable.PSVersion.ToString();Build=[Environment]::OSVersion.Version.ToString();Commit=$env:GITHUB_SHA}
 Assert (@($targets|Where-Object Kind -eq 'FileSystem').Count -ge 1) 'The component store holds at least one aspnet_webadmin default.aspx.'
 $autogen=@($targets|Where-Object Kind -eq 'Registry')
 try{
@@ -101,7 +109,6 @@ try{
     if($autogen.Count){$null=Native 'reg.exe' @('query',($autogen[0].Path -replace '^HKEY_LOCAL_MACHINE','HKLM'))}
     $null=Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/' -ErrorAction SilentlyContinue
     try{$null=Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/wela~1.htm?probe=1'}catch{}
-    $null=Native 'netsh.exe' @('http','flush','logbuffer')
     Start-Sleep -Seconds 5
     $fileEvents=Events 4663 $since {$_.ObjectName -ieq $file -and $_.AccessList -match '%%4416'}
     Assert ($fileEvents.Count -ge 1) 'Reading default.aspx produced Security 4663 with ReadData.'
@@ -110,8 +117,17 @@ try{
         $keyEvents=Events 4663 $since {$_.ObjectName -ieq $key -and $_.AccessList -match '%%4432|%%4435'}
         Assert ($keyEvents.Count -ge 1) 'Querying AutoGenKeys produced Security 4663 with Query/Enumerate.'
     }
-    $log=Get-ChildItem -LiteralPath (Join-Path $env:SystemDrive 'inetpub\logs\LogFiles\W3SVC1') -Filter *.log|Sort-Object LastWriteTime|Select-Object -Last 1
-    $lines=@(Get-Content -LiteralPath $log.FullName);$header=@($lines|Where-Object{$_ -like '#Fields:*'})[-1]
+    $siteId=([xml](Native $appcmd @('list','site','Default Web Site','/xml'))).SelectSingleNode('//SITE').GetAttribute('SITE.ID')
+    $directory=[Environment]::ExpandEnvironmentVariables(([xml](Native $appcmd @('list','config','-section:system.applicationHost/sites','/config:*','/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('directory'))
+    $logDir=Join-Path $directory "W3SVC$siteId";$lines=@();$deadline=(Get-Date).AddSeconds(60)
+    do{
+        $null=Native 'netsh.exe' @('http','flush','logbuffer')
+        if(Test-Path -LiteralPath $logDir){$log=Get-ChildItem -LiteralPath $logDir -Filter *.log|Sort-Object LastWriteTime|Select-Object -Last 1;if($log){$lines=@(Get-Content -LiteralPath $log.FullName)}}
+        if(@($lines|Where-Object{$_ -match '/wela~1\.htm probe=1 '}).Count){break};Start-Sleep -Seconds 3
+    }while((Get-Date) -lt $deadline)
+    Save 'iis-diagnostics.json' @{SiteId=$siteId;Directory=$directory;Listing=@(if(Test-Path -LiteralPath $directory){Get-ChildItem -LiteralPath $directory -Recurse -Name});Modules=@(([xml](Native $appcmd @('list','module','/xml'))).SelectNodes('//MODULE')|ForEach-Object{$_.GetAttribute('MODULE.NAME')});Tail=@($lines|Select-Object -Last 20)}
+    Assert ($lines.Count) "IIS wrote a W3C log in $logDir."
+    $header=@($lines|Where-Object{$_ -like '#Fields:*'})[-1]
     foreach($field in @('date','time','c-ip','cs-uri-stem','cs-uri-query','sc-status','sc-substatus','sc-win32-status')){Assert ((($header -split ' ')|Select-Object -Skip 1) -contains $field) "W3C header has $field."}
     Assert (@($lines|Where-Object{$_ -match '/wela~1\.htm probe=1 (\S+ )*404 '}).Count -ge 1) 'The short-name request is logged with its query and 404.'
     Save 'evidence.json' @{FileEvents=$fileEvents;KeyEvents=$(if($autogen.Count){$keyEvents});LogHeader=$header;AutoGenKeys=$autogen.Count}

@@ -2,7 +2,7 @@
 
 ## 3.0.0 [2026/xx/xx] - Dev Release
 
-- IIS サーバーで NemesIIS (CVE-2026-142748) と IIS2Bleed (CVE-2026-145705) のルールに必要な設定を確認・構成する `iis-auditing` の Audit/Plan/Configure を追加しました。Hayabusa の Security 4663 ルール向けに、型付きの監査ポリシー優先設定とともにファイル システムとレジストリの成功監査を有効にし、既存の ASP.NET `AutoGenKeys` キーと WinSxS の `aspnet_webadmin` の `default.aspx` に `Everyone` の監査 SACL を追加します。また、Kumade の `sigma-scan` が読み取るフィールド (`c-ip`、`cs-uri-stem`、`cs-uri-query`、`sc-status`、`sc-substatus`、`sc-win32-status`) と `selectiveLogging=LogAll` を含む IIS の W3C ファイル ログを構成します。Configure は元の値を記録し、既存のフィールドと監査エントリを保持し、存在しない対象は作成せず、中央バイナリ ログは変更しません。Windows 上のテストで、公開コマンド、Security 4663 の証拠、W3C ログの行、後片付けを検証します。(@YamatoSecurity)
+- IIS サーバーで NemesIIS (CVE-2026-142748) と IIS2Bleed (CVE-2026-145705) のルールに必要な設定を確認・構成する `iis-auditing` の Audit/Plan/Configure を追加しました。Hayabusa の Security 4663 ルール向けに、型付きの監査ポリシー優先設定とともにファイル システムとレジストリの成功監査を有効にし、既存の ASP.NET `AutoGenKeys` キーと WinSxS の `aspnet_webadmin` の `default.aspx` に `Everyone` の監査 SACL を追加します。また、Kumade の `sigma-scan` が読み取るフィールド (`c-ip`、`cs-uri-stem`、`cs-uri-query`、`sc-status`、`sc-substatus`、`sc-win32-status`) と `selectiveLogging=LogAll` を含む IIS の W3C ファイル ログを構成します。Configure は元の値を記録し、既存のフィールドと監査エントリを保持し、存在しない対象は作成しません。HTTP ログ記録の役割サービスがない場合と中央バイナリ ログの場合は、変更せずに報告します。Windows 上のテストで、公開コマンド、Security 4663 の証拠、W3C ログの行、後片付けを検証します。(@YamatoSecurity)
 
 - 公開 WELA リリースを 3.0.0 に更新し、ASCII バナー直後にバージョンとリリース情報を明示表示します。互換性のため、過去のプロファイル識別子は変更しません。
 

@@ -199,6 +199,12 @@ function Get-WelaIisLoggingState {
     if ($sites.Count -gt 256) { throw 'More than 256 IIS sites.' }
     $server = (Read-WelaIisAppcmdXml @('list', 'config', '-section:system.webServer/httpLogging', '/config:*')).SelectSingleNode('//*[@dontLog]')
     if (-not $server) { throw 'appcmd did not report system.webServer/httpLogging.' }
+    # The HTTP Logging role service registers HttpLoggingModule; without it IIS writes no
+    # site logs whatever the logFile settings say.
+    $module = [pscustomobject][ordered]@{
+        Installed = [bool](Read-WelaIisAppcmdXml @('list', 'config', '-section:system.webServer/globalModules', '/config:*')).SelectSingleNode("//add[@name='HttpLoggingModule']")
+        Enabled = [bool](Read-WelaIisAppcmdXml @('list', 'config', '-section:system.webServer/modules', '/config:*')).SelectSingleNode("//add[@name='HttpLoggingModule']")
+    }
     $apps = @((Read-WelaIisAppcmdXml @('list', 'app')).SelectNodes('//APP') | ForEach-Object { $_.GetAttribute('APP.NAME') } | Sort-Object)
     if ($apps.Count -gt 512) { throw 'More than 512 IIS applications.' }
     $httpLogging = @([pscustomobject][ordered]@{Path = ''; dontLog = $server.GetAttribute('dontLog'); selectiveLogging = $server.GetAttribute('selectiveLogging')})
@@ -210,7 +216,7 @@ function Get-WelaIisLoggingState {
     [pscustomobject][ordered]@{
         Installed = $true; CentralLogFileMode = $log.GetAttribute('centralLogFileMode')
         CentralW3C = Get-WelaIisLogFileState $centralW3c ([pscustomobject]@{logFormat = 'W3C'; enabled = $null; logTargetW3C = $null; logExtFileFlags = $null})
-        SiteDefaults = $siteDefaults; Sites = $sites; HttpLogging = $httpLogging
+        SiteDefaults = $siteDefaults; Sites = $sites; HttpLogging = $httpLogging; LoggingModule = $module
     }
 }
 
@@ -256,6 +262,9 @@ function Get-WelaIisW3cPlan {
     try { $state = Get-WelaIisLoggingState } catch { return [pscustomobject][ordered]@{Status = 'Unknown'; State = $null; Scopes = @(); Diagnostic = $_.ToString()} }
     if (-not $state.Installed) { return [pscustomobject][ordered]@{Status = 'NotInstalled'; State = $state; Scopes = @(); Diagnostic = 'IIS is not installed.'} }
     $scopes = @()
+    if (-not ($state.LoggingModule.Installed -and $state.LoggingModule.Enabled)) {
+        $scopes += [pscustomobject][ordered]@{Id = 'IisLogging/Module'; Status = 'Blocked'; Missing = @('HttpLoggingModule'); Diagnostic = "The IIS HTTP Logging role service is not $(if ($state.LoggingModule.Installed) { 'enabled' } else { 'installed' }) (HttpLoggingModule), so IIS writes no W3C logs. Install it deliberately (Install-WindowsFeature Web-Http-Logging, or DISM feature IIS-HttpLogging); WELA does not install Windows features."}
+    }
     $mode = [string]$state.CentralLogFileMode
     if ($mode -eq 'CentralBinary') {
         $scopes += [pscustomobject][ordered]@{Id = 'IisLogging/Central'; Status = 'Blocked'; Missing = @('centralLogFileMode=Site or CentralW3C'); Diagnostic = 'Central binary logging writes no W3C text logs. Change centralLogFileMode deliberately; WELA does not change the logging architecture.'}

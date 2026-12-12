@@ -16,7 +16,7 @@ function Reset {
     $script:iis=@{Mode='Site';Central=[ordered]@{enabled='false';logExtFileFlags='Date,Time'}
         Defaults=[ordered]@{logFormat='W3C';enabled='true';logTargetW3C='ETW';logExtFileFlags='Date,Time,Cookie,ClientIP,UriStem,HttpStatus'}
         Sites=@([ordered]@{Name='Default Web Site';Explicit=[ordered]@{}},[ordered]@{Name='Legacy';Explicit=[ordered]@{logExtFileFlags='Date,Time'}})
-        Server=[ordered]@{dontLog='false';selectiveLogging='LogError'};Apps=[ordered]@{'Default Web Site/'=[ordered]@{};'Legacy/'=[ordered]@{selectiveLogging='LogSuccessful'}}}
+        Module=@{Global=$true;Server=$true};Server=[ordered]@{dontLog='false';selectiveLogging='LogError'};Apps=[ordered]@{'Default Web Site/'=[ordered]@{};'Legacy/'=[ordered]@{selectiveLogging='LogSuccessful'}}}
     $script:writes=New-Object System.Collections.Generic.List[string];$script:copies=0;$script:failRead=$false;$script:promptChange=$null
 }
 function Get-WelaIisHost {[pscustomobject]@{Build=26100;ProductType=3;Is64BitOperatingSystem=$true}}
@@ -55,6 +55,8 @@ function Invoke-WelaIisAppcmd {param([string[]]$Arguments)
         if($a -like '*system.applicationHost/log*'){return "noise`n<appcmd><CONFIG><system.applicationHost-log centralLogFileMode=""$($script:iis.Mode)""><centralW3CLogFile $(Attr $script:iis.Central) /></system.applicationHost-log></CONFIG></appcmd>"}
         if($a -like '*applicationHost/sites*/config:*'){return "<appcmd><CONFIG><system.applicationHost-sites><site name=""x"" id=""9""><logFile logFormat=""IIS"" /></site><siteDefaults><logFile $(Attr $script:iis.Defaults) /></siteDefaults></system.applicationHost-sites></CONFIG></appcmd>"}
         if($a -like '*applicationHost/sites*'){return '<appcmd><CONFIG><system.applicationHost-sites>'+(@($script:iis.Sites|ForEach-Object{"<site name=""$($_.Name)"">"+$(if($_.Explicit.Count){"<logFile $(Attr $_.Explicit) />"})+'</site>'}) -join '')+'<siteDefaults><logFile logFormat="W3C" /></siteDefaults></system.applicationHost-sites></CONFIG></appcmd>'}
+        if($a -like '*system.webServer/globalModules*'){return '<appcmd><CONFIG><system.webServer-globalModules><add name="UriCacheModule" image="x" />'+$(if($script:iis.Module.Global){'<add name="HttpLoggingModule" image="%windir%\System32\inetsrv\loghttp.dll" />'})+'</system.webServer-globalModules></CONFIG></appcmd>'}
+        if($a -like '*system.webServer/modules*'){return '<appcmd><CONFIG><system.webServer-modules><add name="StaticFileModule" lockItem="true" />'+$(if($script:iis.Module.Server){'<add name="HttpLoggingModule" lockItem="true" />'})+'</system.webServer-modules></CONFIG></appcmd>'}
         if($Arguments[1] -eq 'app'){return '<appcmd>'+(@($script:iis.Apps.Keys|ForEach-Object{"<APP APP.NAME=""$_"" />"}) -join '')+'</appcmd>'}
         if($a -like '*httpLogging*'){$m=if($Arguments[2] -like '-section:*'){$script:iis.Server}else{Effective $Arguments[2]};return "<appcmd><CONFIG><system.webServer-httpLogging $(Attr $m) /></CONFIG></appcmd>"}
         throw "Unexpected list: $a"
@@ -107,6 +109,15 @@ try{
     Assert ($script:iis.Server.selectiveLogging -ceq 'LogAll' -and $script:masks[$fs] -eq 3) 'Other controls still run.'
     Reset;$script:iis.Mode='CentralW3C';$r=Configure
     Assert ($r.ExitCode -eq 0 -and $script:iis.Central.enabled -ceq 'true' -and $script:iis.Central.logExtFileFlags -ceq 'Date,Time,ClientIP,UriStem,UriQuery,HttpStatus,HttpSubStatus,Win32Status' -and -not @($script:writes|Where-Object{$_ -like '*siteDefaults*'}).Count) 'Central W3C logging is configured instead of per-site files.'
+
+    Reset;$script:iis.Module.Global=$false;$script:iis.Module.Server=$false;$a=Invoke-WelaIisAuditing -Action Audit
+    $m=@($a.Plan.W3c.Scopes|Where-Object Id -eq 'IisLogging/Module')
+    Assert ($a.ExitCode -eq 0 -and $m.Count -eq 1 -and $m[0].Status -ceq 'Blocked' -and $m[0].Diagnostic -match 'not installed' -and $a.Plan.W3c.Status -ceq 'Blocked') 'A missing HTTP Logging role service is reported as blocked.'
+    Assert (@($a.Rules|Where-Object{$_.Id -like 'kumade-*' -and ($_.Missing -join ' ') -match 'HttpLoggingModule|HTTP Logging'}).Count -eq 2 -and ((Rule $a.Rules '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5').Missing -join ' ') -notmatch 'HTTP Logging') 'Only the W3C rules depend on the logging module.'
+    $r=Configure
+    Assert ($r.ExitCode -eq 1 -and (Row $r 'IisLogging/Module').Status -ceq 'Failed' -and $script:iis.Server.selectiveLogging -ceq 'LogAll' -and $script:masks[$fs] -eq 3) 'Configure reports the missing module without installing it and still applies the other settings.'
+    Reset;$script:iis.Module.Server=$false;$a=Invoke-WelaIisAuditing -Action Audit
+    Assert ((@($a.Plan.W3c.Scopes|Where-Object Id -eq 'IisLogging/Module')[0]).Diagnostic -match 'not enabled') 'An installed but disabled module is distinguished.'
 
     Reset;$script:installed=$false;$a=Invoke-WelaIisAuditing -Action Audit
     Assert ($a.Plan.Sacl.Status -ceq 'NotInstalled' -and $a.Plan.W3c.Status -ceq 'NotInstalled' -and @($a.Rules|Where-Object State -ne 'NotApplicable').Count -eq 0) 'Hosts without IIS are not applicable.'
