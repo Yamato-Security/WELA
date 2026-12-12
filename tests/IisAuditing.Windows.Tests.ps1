@@ -57,6 +57,9 @@ function Events([int]$Id,[datetime]$Since,[scriptblock]$Match){
 $installed=Test-Path -LiteralPath $appcmd
 if(-not $installed){$null=Native 'dism.exe' @('/online','/enable-feature','/all','/norestart','/featurename:IIS-WebServerRole','/featurename:IIS-WebServer','/featurename:IIS-HttpLogging','/featurename:IIS-DefaultDocument','/featurename:IIS-StaticContent','/featurename:IIS-HttpErrors','/featurename:IIS-ASPNET45') @(0,3010)}
 Start-Service W3SVC
+# Start a worker first: ASP.NET creates AutoGenKeys for an application pool identity when the pool starts.
+try{$null=Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/' -TimeoutSec 60}catch{Write-Host "Warm-up request: $_"}
+function SiteDefaultFlags{ConvertTo-WelaIisFlagList ([xml](Native $appcmd @('list','config','-section:system.applicationHost/sites','/config:*','/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('logExtFileFlags')}
 $originalHost=[IO.File]::ReadAllBytes($apphost)
 $originalMasks=@{$fs=Get-WelaAuditPolicyMask -Guid $fs;$reg=Get-WelaAuditPolicyMask -Guid $reg}
 $originalPrecedence=Get-WelaRegistryState 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' SCENoApplyLegacyAuditPolicy
@@ -74,7 +77,7 @@ try{
 
     $audit=Public 'audit' @()
     Assert ($audit.ExitCode -eq 0 -and $audit.Report.Status -ceq 'ChangeRequired') "Audit reports required changes: $($audit.Report.Plan.Diagnostic)"
-    Assert ((Get-WelaAuditPolicyMask -Guid $fs) -eq 0 -and [IO.File]::ReadAllText($apphost) -match 'logExtFileFlags="Date,Time,ClientIP,UriStem,HttpStatus"') 'Audit changes nothing.'
+    Assert ((Get-WelaAuditPolicyMask -Guid $fs) -eq 0 -and ((SiteDefaultFlags) -join ',') -ceq 'Date,Time,ClientIP,UriStem,HttpStatus') "Audit changes nothing: mask $(Get-WelaAuditPolicyMask -Guid $fs), flags $((SiteDefaultFlags) -join ',')."
     $plan=Public 'plan' @('-IisAuditAction','Plan');Assert ($plan.ExitCode -eq 0 -and @($plan.Report.Plan.Sacl.Targets).Count -eq $targets.Count) 'Plan reads every discovered target.'
     $dry=Public 'dryrun' @('-IisAuditAction','Configure','-DryRun')
     Assert ($dry.ExitCode -eq 0 -and $dry.Report.DryRun -and (Get-WelaAuditPolicyMask -Guid $reg) -eq 0) 'Dry run changes nothing.'
@@ -84,8 +87,8 @@ try{
     Assert (((Get-WelaAuditPolicyMask -Guid $fs) -band 1) -and ((Get-WelaAuditPolicyMask -Guid $reg) -band 1)) 'File System and Registry success auditing are enabled.'
     Assert ((Get-WelaRegistryState 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' SCENoApplyLegacyAuditPolicy).Value -eq 1) 'Typed audit precedence is enabled.'
     foreach($t in $targets){Assert (Test-WelaIisSaclCompliant (Read-WelaIisSacl $t) $t) "Audit ACE present on $($t.Path)."}
-    $flags=([xml](Native $appcmd @('list','config','-section:system.applicationHost/sites','/config:*','/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('logExtFileFlags')
-    foreach($field in $script:WelaIisW3cFields){Assert ((ConvertTo-WelaIisFlagList $flags) -contains $field) "siteDefaults logs $field."}
+    $flags=@(SiteDefaultFlags)
+    foreach($field in $script:WelaIisW3cFields){Assert ($flags -contains $field) "siteDefaults logs $field."}
     Assert (([xml](Native $appcmd @('list','config','-section:system.webServer/httpLogging','/config:*','/xml'))).SelectSingleNode('//*[@selectiveLogging]').GetAttribute('selectiveLogging') -ceq 'LogAll') 'Every request is logged.'
     Assert ((Test-Path (Join-Path $backup 'applicationHost.config')) -and (Test-Path (Join-Path $backup 'before.jsonl'))) 'applicationHost.config and the original values are backed up.'
     Assert (@($configure.Report.Rules|Where-Object{$_.State -notin @('PrerequisitesObserved','NotApplicable')}).Count -eq 0) "Every applicable rule has its prerequisites: $(@($configure.Report.Rules|ForEach-Object{$_.Id+'='+$_.State}) -join ', ')"
@@ -97,7 +100,7 @@ try{
     $null=[IO.File]::ReadAllBytes($file)
     if($autogen.Count){$null=Native 'reg.exe' @('query',($autogen[0].Path -replace '^HKEY_LOCAL_MACHINE','HKLM'))}
     $null=Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/' -ErrorAction SilentlyContinue
-    try{$null=Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/web~1.con?probe=1'}catch{}
+    try{$null=Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/wela~1.htm?probe=1'}catch{}
     $null=Native 'netsh.exe' @('http','flush','logbuffer')
     Start-Sleep -Seconds 5
     $fileEvents=Events 4663 $since {$_.ObjectName -ieq $file -and $_.AccessList -match '%%4416'}
@@ -110,7 +113,7 @@ try{
     $log=Get-ChildItem -LiteralPath (Join-Path $env:SystemDrive 'inetpub\logs\LogFiles\W3SVC1') -Filter *.log|Sort-Object LastWriteTime|Select-Object -Last 1
     $lines=@(Get-Content -LiteralPath $log.FullName);$header=@($lines|Where-Object{$_ -like '#Fields:*'})[-1]
     foreach($field in @('date','time','c-ip','cs-uri-stem','cs-uri-query','sc-status','sc-substatus','sc-win32-status')){Assert ((($header -split ' ')|Select-Object -Skip 1) -contains $field) "W3C header has $field."}
-    Assert (@($lines|Where-Object{$_ -match '/web~1\.con probe=1 (\S+ )*404 '}).Count -ge 1) 'The short-name request is logged with its query and 404.'
+    Assert (@($lines|Where-Object{$_ -match '/wela~1\.htm probe=1 (\S+ )*404 '}).Count -ge 1) 'The short-name request is logged with its query and 404.'
     Save 'evidence.json' @{FileEvents=$fileEvents;KeyEvents=$(if($autogen.Count){$keyEvents});LogHeader=$header;AutoGenKeys=$autogen.Count}
 }catch{$failure=$_}finally{
     try{[IO.File]::WriteAllBytes($apphost,$originalHost)}catch{$cleanupErrors+="applicationHost.config: $_"}
