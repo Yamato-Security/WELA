@@ -256,6 +256,8 @@
     [string]$RegistryProbeOutputPath,
     [ValidateRange(1,30)][int]$RegistryProbeTimeoutSeconds = 15,
     [ValidateSet("Audit","Plan","Configure")][string]$ProcessCommandlineAction = "Audit",
+    [ValidateSet("Audit","Plan","Configure")][string]$IisAuditAction = "Audit",
+    [ValidateSet("AuditPolicy","Sacl","W3cLogging")][string[]]$IisAuditControl = @("AuditPolicy","Sacl","W3cLogging"),
     [ValidateSet('Audit','Plan','Configure')][string]$PowerShellLoggingAction = 'Audit',
     [ValidateSet('ScriptBlock','Module')][string[]]$PowerShellLoggingControl,
     [string[]]$PowerShellLoggingModuleName
@@ -274,6 +276,7 @@ $SaclTargetsPath    = Join-Path $ScriptRoot "config/audit_sacl_targets.json"
 . (Join-Path $ScriptRoot "scripts/Configuration.ps1")
 . (Join-Path $ScriptRoot "scripts/OutgoingNtlmAudit.ps1")
 . (Join-Path $ScriptRoot "scripts/ProcessCommandline.ps1")
+. (Join-Path $ScriptRoot "scripts/IisAuditing.ps1")
 . (Join-Path $ScriptRoot "scripts/NtlmAudit.ps1")
 . (Join-Path $ScriptRoot "scripts/AdcsAuditing.ps1")
 . (Join-Path $ScriptRoot "scripts/AdcsRestartResume.ps1")
@@ -2129,6 +2132,7 @@ Usage:
   ./WELA.ps1 powershell-logging -Help # Configure selected Windows PowerShell event policies
   ./WELA.ps1 ntlm-auditing -Help    # Configure selected incoming/domain NTLM auditing
   ./WELA.ps1 process-commandline -Help
+  ./WELA.ps1 iis-auditing -Help     # NemesIIS/IIS2Bleed: object auditing, targeted SACLs and IIS W3C logging
   ./WELA.ps1 outgoing-ntlm -Help    # Configure outgoing NTLM auditing independently
   ./WELA.ps1 wec-authorization -Help # Review source SID authorization on a disabled subscription
   ./WELA.ps1 wec-state -Help         # Review enable/disable of one existing subscription
@@ -2249,6 +2253,11 @@ if ($Cmd -eq 'ntlm-auditing') {
     if ($NtlmAuditAction -eq 'Configure' -and -not $PSBoundParameters.ContainsKey('NtlmAuditScope')) {throw 'Configure requires explicit NtlmAuditScope Incoming, Domain or Both.'}
 }
 if ($Cmd -ne 'process-commandline' -and $PSBoundParameters.ContainsKey('ProcessCommandlineAction')) {throw 'ProcessCommandlineAction requires process-commandline.'}
+if ($Cmd -ne 'iis-auditing' -and @($PSBoundParameters.Keys | Where-Object {$_ -like 'IisAudit*'}).Count) {throw 'IisAudit options require iis-auditing.'}
+if ($Cmd -eq 'iis-auditing') {
+    if (@($PSBoundParameters.Keys | Where-Object {$_ -notin @('Cmd','IisAuditAction','IisAuditControl','Auto','DryRun','BackupPath','ResultsPath','Help')}).Count) {throw 'iis-auditing accepts only its dedicated options.'}
+    if ($IisAuditAction -ne 'Configure' -and ($Auto -or $DryRun -or $BackupPath -or $PSBoundParameters.ContainsKey('IisAuditControl'))) {throw 'Control selection, consent, dry-run and backup options require IisAuditAction Configure.'}
+}
 if ($Cmd -eq 'process-commandline') {
     if (@($PSBoundParameters.Keys | Where-Object {$_ -notin @('Cmd','ProcessCommandlineAction','Auto','DryRun','BackupPath','ResultsPath','Help')}).Count) {throw 'process-commandline accepts only its dedicated options.'}
     if ($ProcessCommandlineAction -ne 'Configure' -and ($Auto -or $DryRun -or $BackupPath)) {throw 'Consent, dry-run and backup options require ProcessCommandlineAction Configure.'}
@@ -2359,7 +2368,7 @@ if ($Cmd -ne 'ad-object-sacl' -and @($PSBoundParameters.Keys | Where-Object {
 }).Count) {
     throw 'AD object SACL options require the dedicated ad-object-sacl command. No command was run.'
 }
-if ($DryRun -and -not ($Cmd -eq 'process-commandline' -and $ProcessCommandlineAction -eq 'Configure') -and -not ($Cmd -eq 'powershell-logging' -and $PowerShellLoggingAction -eq 'Configure') -and -not ($Cmd -eq 'file-sacl-recovery' -and $FileSaclRecoveryAction -eq 'Restore') -and -not ($Cmd -eq 'ntlm-auditing' -and $NtlmAuditAction -eq 'Configure') -and -not ($Cmd -eq 'outgoing-ntlm' -and $NtlmAction -eq 'Configure') -and -not ($Cmd -eq 'transcription-recovery' -and $TranscriptRecoveryAction -eq 'Restore') -and -not ($Cmd -eq 'adcs-auditing' -and $AdcsAction -eq 'Configure') -and -not ($Cmd -eq 'adcs-resume' -and $AdcsResumeAction -eq 'Resume') -and -not ($Cmd -eq 'gpo-create' -and $GpoCreateAction -eq 'Create') -and -not ($Cmd -eq 'dns-analytical' -and $DnsAction -eq 'Configure') -and -not ($Cmd -eq 'targeted-sacl' -and $TargetSaclAction -eq 'Configure') -and -not ($Cmd -eq 'audit-recovery' -and $RecoveryAction -eq 'Restore') -and -not ($Cmd -eq 'gpo-package' -and $GpoAction -eq 'Export') -and -not ($Cmd -eq 'audit-integrity' -and $IntegrityAction -eq 'Configure') -and -not ($Cmd -eq 'audit-notifications' -and $NotificationAction -eq 'Configure') -and -not ($Cmd -eq 'ldap-diagnostics' -and $LdapAction -eq 'Configure') -and -not ($Cmd -eq 'applocker-readiness' -and $AppLockerAction -eq 'Import') -and $Cmd -notin @('configure', 'configure-eventlogs') -and
+if ($DryRun -and -not ($Cmd -eq 'iis-auditing' -and $IisAuditAction -eq 'Configure') -and -not ($Cmd -eq 'process-commandline' -and $ProcessCommandlineAction -eq 'Configure') -and -not ($Cmd -eq 'powershell-logging' -and $PowerShellLoggingAction -eq 'Configure') -and -not ($Cmd -eq 'file-sacl-recovery' -and $FileSaclRecoveryAction -eq 'Restore') -and -not ($Cmd -eq 'ntlm-auditing' -and $NtlmAuditAction -eq 'Configure') -and -not ($Cmd -eq 'outgoing-ntlm' -and $NtlmAction -eq 'Configure') -and -not ($Cmd -eq 'transcription-recovery' -and $TranscriptRecoveryAction -eq 'Restore') -and -not ($Cmd -eq 'adcs-auditing' -and $AdcsAction -eq 'Configure') -and -not ($Cmd -eq 'adcs-resume' -and $AdcsResumeAction -eq 'Resume') -and -not ($Cmd -eq 'gpo-create' -and $GpoCreateAction -eq 'Create') -and -not ($Cmd -eq 'dns-analytical' -and $DnsAction -eq 'Configure') -and -not ($Cmd -eq 'targeted-sacl' -and $TargetSaclAction -eq 'Configure') -and -not ($Cmd -eq 'audit-recovery' -and $RecoveryAction -eq 'Restore') -and -not ($Cmd -eq 'gpo-package' -and $GpoAction -eq 'Export') -and -not ($Cmd -eq 'audit-integrity' -and $IntegrityAction -eq 'Configure') -and -not ($Cmd -eq 'audit-notifications' -and $NotificationAction -eq 'Configure') -and -not ($Cmd -eq 'ldap-diagnostics' -and $LdapAction -eq 'Configure') -and -not ($Cmd -eq 'applocker-readiness' -and $AppLockerAction -eq 'Import') -and $Cmd -notin @('configure', 'configure-eventlogs') -and
     -not ($Cmd -eq 'provider-packs' -and $ProviderAction -eq 'Configure') -and
     -not ($Cmd -eq 'firewall-logging' -and $FirewallAction -eq 'Configure') -and
     -not ($Cmd -eq 'firewall-recovery' -and $FirewallRecoveryAction -eq 'Restore') -and
@@ -2564,6 +2573,13 @@ switch ($Cmd.ToLower()) {
         if ($Help) {Write-Host 'Usage: ntlm-auditing [-NtlmAuditAction Audit|Plan|Configure] [-NtlmAuditScope Incoming|Domain|Both] [-Auto] [-DryRun] [-BackupPath new-directory] [-ResultsPath report.json]. Configure requires explicit scope. Writes only incoming audit DWORD2 and/or actual-DC domain audit DWORD7; preserves all authentication restrictions. See docs/ntlm-auditing.md.';return}
         if ($NtlmAuditAction -eq 'Configure' -and -not (TestAdministrator)) {throw 'NTLM audit configuration requires Administrator privileges.'}
         $report=Invoke-WelaNtlmAuditCommand -Action $NtlmAuditAction -Selection $NtlmAuditScope -Auto:$Auto -DryRun:$DryRun -BackupPath $BackupPath -ResultsPath $ResultsPath
+        $report|Format-List
+        exit $report.ExitCode
+    }
+    'iis-auditing' {
+        if ($Help) {Write-Host 'Usage: iis-auditing [-IisAuditAction Audit|Plan|Configure] [-IisAuditControl AuditPolicy,Sacl,W3cLogging] [-Auto] [-DryRun] [-BackupPath new-directory] [-ResultsPath report.json]. Checks or configures what the NemesIIS (CVE-2026-142748) and IIS2Bleed (CVE-2026-145705) rules need: File System/Registry success auditing, Everyone audit SACLs on existing ASP.NET AutoGenKeys keys and WinSxS aspnet_webadmin default.aspx files, and IIS W3C file logging with the fields Kumade sigma-scan reads. Audit and Plan are read-only. See docs/iis-auditing.md.';return}
+        if ($IisAuditAction -eq 'Configure' -and -not (TestAdministrator)) {throw 'IIS auditing configuration requires Administrator privileges.'}
+        $report=Invoke-WelaIisAuditing -Action $IisAuditAction -Control $IisAuditControl -ControlSpecified:($PSBoundParameters.ContainsKey('IisAuditControl')) -Auto:$Auto -DryRun:$DryRun -BackupPath $BackupPath -ResultsPath $ResultsPath
         $report|Format-List
         exit $report.ExitCode
     }
