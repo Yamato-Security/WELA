@@ -4,6 +4,7 @@
 
 **改善:**
 
+- IISサーバーでNemesIIS (CVE-2026-142748)とIIS2Bleed (CVE-2026-145705)の検知に必要なログ設定を確認し、`-IisAuditAction Configure`で設定する`iis-auditing`コマンドを追加した。HayabusaのSecurity 4663ルール向けにファイルシステムとレジストリの成功監査、およびASP.NETの`AutoGenKeys`キーとWinSxSの`aspnet_webadmin`の`default.aspx`ファイルへの対象を絞った監査SACLを設定し、Kumadeの`sigma-scan`ルールが読むIIS W3Cログのフィールドとリクエストの記録を設定する。不足している設定だけを追加し、HTTPログの役割サービスがない場合とセントラルバイナリログの場合は変更せずに報告する。 (#513) (@YamatoSecurity)
 - ベースライン定義を`WELA.ps1`から`config/baselines.json`に外部化し、ベースラインの追加・変更をJSONの編集のみで行えるようにした。 (#358) (@fukusuket)
 - `Microsoft-Windows-DFSN-Server/Admin`チャネルを`audit-settings`と`audit-filesize`の確認対象に追加した。 (#358) (@fukusuket)
 - MITRE ATT&CK Navigatorのヒートマップを ATT&CK v19 に対応させ、ATT&CK側でrevokedとなった技術IDを置換先に書き換えるようにした(例: v19で`T1685`に統合された`T1562`と`T1562.001`)。Navigatorはrevokedのエントリを黙って破棄するため、従来はその分のカバレッジがヒートマップから欠落していた。 (@fukusuket)
