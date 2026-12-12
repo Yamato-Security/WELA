@@ -10,7 +10,7 @@
 )
 
 $WELAVersion     = "2.2.0"
-$WELAReleaseName = "Dev Release"
+$WELAReleaseName = "IIS Armageddon Release"
 
 # 実行時のカレントディレクトリに依存しないよう、すべてスクリプトの場所を基準にする
 $ScriptRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
