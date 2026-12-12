@@ -86,41 +86,57 @@ The two rule sets read different logs:
 | Kumade `sigma-scan` NemesIIS rules | IIS W3C logs | `date`, `time`, `cs-uri-stem`, `cs-uri-query` |
 | Kumade `sigma-scan` IIS2Bleed rules and correlation | IIS W3C logs | `date`, `time`, `c-ip`, `cs-uri-stem`, `sc-status`, `sc-substatus`, `sc-win32-status`, and every request logged (the correlation pairs a 404 with a later 206 from the same client) |
 
-The default action, `Audit`, is read-only. It lists each setting as `[OK]`, `[MISSING]`, `[BLOCKED]`
-or `[UNKNOWN]`, then shows each rule as `[READY]`, `[MISSING]` (with what is missing) or `[N/A]`,
-for example when IIS is not installed. Run it elevated: audit policy and audit entries can only be
-read by an administrator.
+Run WELA as an administrator. The default action, `Audit`, is read-only. It reports each setting
+and explains which prerequisites are missing for each rule. If the IIS web service (`W3SVC`) is
+absent, both actions report `[N/A]` and leave the system-wide audit policy unchanged. A stopped
+service still counts as installed. If IIS is installed but `appcmd.exe` is unavailable, WELA
+reports `[UNKNOWN]` and stops before changing any settings.
 
-`-IisAuditAction Configure` lists the planned changes, asks for confirmation (unless `-Auto` is
-given) and then adds only what is missing. `-IisAuditControl` limits it to one or more of three groups:
+`-IisAuditAction Configure` lists the planned changes and asks for confirmation unless you pass
+`-Auto`. Omitting `-IisAuditControl` selects all three groups. To limit the changes, specify one or
+more names, for example `-IisAuditControl AuditPolicy,Sacl`. WELA rejects empty names and unknown
+arguments before checking the host. Use `Audit` to preview the settings. WELA does not support `-WhatIf`.
 
 - `AuditPolicy`: sets `SCENoApplyLegacyAuditPolicy=1`, so that legacy category audit policy cannot
   override subcategory policy, then enables **success** auditing for *File System* and *Registry*.
-  Failure auditing is left as it is. An unexpected `SCENoApplyLegacyAuditPolicy` value is left alone,
-  and then the subcategories are not changed either.
+  WELA preserves failure auditing and checks precedence again before each subcategory change.
+  It stops policy changes if it cannot confirm that subcategory settings take precedence.
 - `Sacl`: adds one `Everyone` success audit entry to each **existing** `AutoGenKeys` key (and its
   subkeys) and WinSxS `aspnet_webadmin` `default.aspx` file. Only the SACL is written, so the owner,
   DACL and existing audit entries are kept, including on the TrustedInstaller-owned WinSxS files.
-  Missing keys and files are never created, and hosts without IIS get no audit entries.
+  Effective inherited entries count toward coverage. Conditional entries cannot establish coverage
+  for everyone. Registry auditing must cover the key itself and propagate to all levels of subkeys.
+  WELA never creates missing keys or files.
   `AutoGenKeys` appears only after ASP.NET has started an application pool, so run the command
   again after the first ASP.NET application has run.
 - `W3cLogging`: through `appcmd.exe`, adds the missing fields to the site defaults (or to the
   central W3C log in central W3C mode) and to any site with its own log settings, keeps logging in
   W3C format and writes it to a file. It also sets `dontLog=false` and `selectiveLogging=LogAll` on
-  the server and on any application that overrides them. Existing fields keep their order. An IIS
+  the server. WELA then rechecks each affected application and changes only overrides that still
+  prevent logging. Inherited settings stay inherited. Existing fields keep their order. An IIS
   configuration backup named `WELA-<timestamp>` is made before the first IIS change, and the
   command prints how to restore it (`appcmd restore backup <name>`).
 
-Two states are reported as `[BLOCKED]` and left alone, because fixing them changes more than logging fields:
+WELA reports the following conditions as `[BLOCKED]` and leaves them for an administrator to resolve.
 
 - The IIS **HTTP Logging** role service (`HttpLoggingModule`) is not installed or not enabled. Without
   it IIS writes no site logs at all. Install it with `Install-WindowsFeature Web-Http-Logging` or the
-  DISM feature `IIS-HttpLogging`. GitHub's hosted Windows images, for example, ship IIS without it.
+  DISM feature `IIS-HttpLogging`. WELA also checks whether each application enables the module.
+  If an application disables it, check that application's `system.webServer/modules` settings.
 - Central **binary** logging, which writes no W3C text logs. Changing `centralLogFileMode` changes
   where every site logs, so do it deliberately.
 
-Before each write, the setting is read again, and afterwards it is read back. A second run changes
-nothing. The command exits with `1` when a setting could not be read or changed, or is blocked.
+WELA checks server, site and application settings. Review any [URL-specific logging overrides](https://learn.microsoft.com/en-us/iis/configuration/system.webserver/httplogging/) separately.
+WELA rechecks each affected setting before and after writing it and verifies the selected groups
+again after configuration.
+
+| Action | Exit code `0` | Exit code `1` |
+| --- | --- | --- |
+| `Audit` | The check completed. Ordinary `[MISSING]` settings are findings to review. | A setting was blocked, unknown or unreadable. |
+| `Configure` | The selected groups passed verification, no changes were required, or the user declined. | A selected group was blocked, failed or remained incomplete. |
+
+Both actions exit with `0` when IIS is absent and `1` for invalid arguments or missing prerequisites such as `appcmd.exe` on an IIS host.
+
 Security 4663 records the key but not which value was read, and the Hayabusa rules match only
 `w3wp.exe`, `powershell.exe`, `pwsh.exe` and `reg.exe`. These settings make the events and log lines
 possible; they do not prove that a rule matched. Audit entries on WinSxS files can be replaced when

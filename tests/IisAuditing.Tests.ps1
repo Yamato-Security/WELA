@@ -27,12 +27,16 @@ function Reset {
     # A failure-only Everyone entry does not satisfy the success requirement.
     $script:acl = @{ $autogen = @([pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 9; Flags = 0x80 + 2; Ordinary = $true }); $webadmin = @() }
     $script:installed = $true
+    $script:hasAppcmd = $true
+    $script:appcmdCalls = 0
+    $script:privilegeRequests = 0
+    $script:onAuditpol = $null
     $script:iis = @{
         Mode = 'Site'
         Central = [ordered]@{ enabled = 'false'; logExtFileFlags = 'Date,Time' }
         Defaults = [ordered]@{ logFormat = 'W3C'; enabled = 'true'; logTargetW3C = 'ETW'; logExtFileFlags = 'Date, Time, Cookie, ClientIP, UriStem, HttpStatus' }
         Sites = @([ordered]@{ Name = 'Default Web Site'; Explicit = [ordered]@{} }, [ordered]@{ Name = 'Legacy'; Explicit = [ordered]@{ logExtFileFlags = 'Date,Time' } })
-        Module = @{ Global = $true; Server = $true }
+        Module = @{ Global = $true; Server = $true; DisabledApps = @() }
         Server = [ordered]@{ dontLog = 'false'; selectiveLogging = 'LogError' }
         Apps = [ordered]@{ 'Default Web Site/' = [ordered]@{}; 'Legacy/' = [ordered]@{ selectiveLogging = 'LogSuccessful' } }
     }
@@ -49,8 +53,9 @@ function Reset {
 # --- Mocks (defined after loading, so they replace the real functions) ------------------------
 function Write-Host { param([Parameter(Position = 0)]$Object, $ForegroundColor, [switch]$NoNewline) $script:out.Add([string]$Object) }
 function Read-Host { param($Prompt) $script:out.Add("PROMPT: $Prompt"); if ($script:onPrompt) { & $script:onPrompt }; return $script:response }
-function Enable-WelaPrivilege { param([string[]]$Privileges) @{ SeSecurityPrivilege = $true } }
-function Get-WelaIisAppcmdPath { if ($script:installed) { 'C:\Windows\System32\inetsrv\appcmd.exe' } }
+function Enable-WelaPrivilege { param([string[]]$Privileges) $script:privilegeRequests++; @{ SeSecurityPrivilege = $true } }
+function Test-WelaIisWebService { $script:installed }
+function Get-WelaIisAppcmdPath { if ($script:hasAppcmd) { 'C:\Windows\System32\inetsrv\appcmd.exe' } }
 function Get-WelaIisAutoGenKeyPaths { 'SOFTWARE\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys' }
 function Get-WelaIisWebAdminFiles { $webadmin }
 function Read-WelaIisSaclAces {
@@ -74,7 +79,12 @@ function Set-ItemProperty {
     $script:precedence = [pscustomobject]@{ State = 'Enabled'; Value = 1; Type = 'DWord' }
 }
 function Get-WelaIisAuditPolicyMask { param($Guid) $script:masks[$Guid] }
-function Invoke-WelaIisAuditpol { param($Guid) $script:writes.Add("auditpol:$Guid"); $script:masks[$Guid] = $script:masks[$Guid] -bor 1 }
+function Invoke-WelaIisAuditpol {
+    param($Guid)
+    $script:writes.Add("auditpol:$Guid")
+    $script:masks[$Guid] = $script:masks[$Guid] -bor 1
+    if ($script:onAuditpol) { & $script:onAuditpol }
+}
 function Attr($Map) { (@($Map.Keys | ForEach-Object { "$_=""$($Map[$_])""" }) -join ' ') }
 function Effective($App) {
     $e = [ordered]@{}
@@ -84,14 +94,21 @@ function Effective($App) {
 }
 function Invoke-WelaIisAppcmd {
     param([string[]]$Arguments)
+    $script:appcmdCalls++
     $a = $Arguments -join ' '
     if ($Arguments[0] -eq 'list') {
         if ($a -like '*system.applicationHost/log*') { return "noise`n<appcmd><CONFIG><system.applicationHost-log centralLogFileMode=""$($script:iis.Mode)""><centralW3CLogFile $(Attr $script:iis.Central) /></system.applicationHost-log></CONFIG></appcmd>" }
         if ($a -like '*applicationHost/sites*/config:*') { return "<appcmd><CONFIG><system.applicationHost-sites><site name=""x"" id=""9""><logFile logFormat=""IIS"" /></site><siteDefaults><logFile $(Attr $script:iis.Defaults) /></siteDefaults></system.applicationHost-sites></CONFIG></appcmd>" }
         if ($a -like '*applicationHost/sites*') { return '<appcmd><CONFIG><system.applicationHost-sites>' + (@($script:iis.Sites | ForEach-Object { "<site name=""$($_.Name)"">" + $(if ($_.Explicit.Count) { "<logFile $(Attr $_.Explicit) />" }) + '</site>' }) -join '') + '<siteDefaults><logFile logFormat="W3C" /></siteDefaults></system.applicationHost-sites></CONFIG></appcmd>' }
         if ($a -like '*system.webServer/globalModules*') { return '<appcmd><CONFIG><system.webServer-globalModules><add name="UriCacheModule" image="x" />' + $(if ($script:iis.Module.Global) { '<add name="HttpLoggingModule" image="%windir%\System32\inetsrv\loghttp.dll" />' }) + '</system.webServer-globalModules></CONFIG></appcmd>' }
-        if ($a -like '*system.webServer/modules*') { return '<appcmd><CONFIG><system.webServer-modules><add name="StaticFileModule" lockItem="true" />' + $(if ($script:iis.Module.Server) { '<add name="HttpLoggingModule" lockItem="true" />' }) + '</system.webServer-modules></CONFIG></appcmd>' }
-        if ($Arguments[1] -eq 'app') { return '<appcmd>' + (@($script:iis.Apps.Keys | ForEach-Object { "<APP APP.NAME=""$_"" />" }) -join '') + '</appcmd>' }
+        if ($a -like '*system.webServer/modules*') {
+            $enabled = $script:iis.Module.Server -and $script:iis.Module.DisabledApps -notcontains $Arguments[2]
+            return '<appcmd><CONFIG><system.webServer-modules><add name="StaticFileModule" lockItem="true" />' + $(if ($enabled) { '<add name="HttpLoggingModule" lockItem="true" />' }) + '</system.webServer-modules></CONFIG></appcmd>'
+        }
+        if ($Arguments[1] -eq 'app') {
+            $names = @($script:iis.Apps.Keys | Where-Object { $Arguments[2] -eq '/xml' -or $_ -ceq $Arguments[2] })
+            return '<appcmd>' + (@($names | ForEach-Object { "<APP APP.NAME=""$_"" />" }) -join '') + '</appcmd>'
+        }
         if ($a -like '*httpLogging*') { $m = if ($Arguments[2] -like '-section:*') { $script:iis.Server } else { Effective $Arguments[2] }; return "<appcmd><CONFIG><system.webServer-httpLogging $(Attr $m) /></CONFIG></appcmd>" }
         throw "Unexpected list: $a"
     }
@@ -127,7 +144,7 @@ $nemes = (Rule $r.Rules 'kumade-sigma-scan-nemesiis').Missing -join ' '
 Assert ($bleed -match 'Win32Status' -and $bleed -match 'selectiveLogging' -and $nemes -notmatch 'Win32Status' -and $nemes -match 'UriQuery') 'Each W3C rule lists only the fields it reads, plus shared settings.'
 Assert ((Scope $r "Site 'Default Web Site'").Status -ceq 'FollowsSiteDefaults' -and (Scope $r "Site 'Legacy'").Status -ceq 'ChangeRequired') 'Sites follow the site defaults unless they have their own logFile values.'
 Assert ((@($r.Plan.Sacl.Targets | Where-Object { $_.NativeName -eq $autogen })[0]).Status -ceq 'ChangeRequired') 'A failure-only entry does not satisfy the success requirement.'
-Assert ((Printed '^\s+\[MISSING\] File System success auditing \(current: Failure\)') -and (Printed '\[MISSING\] HKLM\\SOFTWARE\\Microsoft\\ASP.NET') -and (Printed '\[FOLLOWS\] Request logging for ''Default Web Site/'': uses the server setting') -and (Printed '\[MISSING\] Request logging for ''Legacy/''')) 'Audit prints each setting with its state.'
+Assert ((Printed '^\s+\[MISSING\] File System success auditing \(current: Failure\)') -and (Printed '\[MISSING\] HKLM\\SOFTWARE\\Microsoft\\ASP.NET') -and (Printed '\[MISSING\] Request logging for ''Default Web Site/''') -and (Printed '\[MISSING\] Request logging for ''Legacy/''')) 'Audit prints effective request settings without guessing inheritance.'
 Assert (-not (Printed '^PROMPT')) 'Audit never prompts.'
 
 # --- Configure ---------------------------------------------------------------------------------
@@ -142,7 +159,7 @@ Assert ($script:iis.Sites[1].Explicit.logExtFileFlags -ceq 'Date,Time,ClientIP,U
 Assert ($script:iis.Server.selectiveLogging -ceq 'LogAll' -and $script:iis.Apps['Legacy/'].selectiveLogging -ceq 'LogAll' -and -not $script:iis.Apps['Default Web Site/'].Count) 'Server logging and the overriding application log every request.'
 Assert ($script:backups -eq 1 -and $script:writes.IndexOf('backup') -lt $script:writes.IndexOf(@($script:writes | Where-Object { $_ -like 'appcmd:*' })[0])) 'IIS is backed up once, before the first IIS change.'
 Assert (@($r.Rules | Where-Object { $_.State -ne 'Ready' }).Count -eq 0) 'All four rules are ready afterwards.'
-Assert (@($r.Results | Where-Object { $_.Status -ne 'Applied' }).Count -eq 0 -and @($r.Results).Count -eq 9) "Every change is reported as applied ($(@($r.Results).Count) results)."
+Assert (@($r.Results | Where-Object { $_.Status -eq 'Applied' }).Count -eq 9 -and (Row $r "Request logging for 'Default Web Site/'").Status -eq 'AlreadyCompliant') 'Nine changes and one application fixed by inheritance.'
 
 $before = $script:writes.Count
 $script:out.Clear()
@@ -153,11 +170,29 @@ Assert ((Printed 'Nothing to change') -and -not (Printed '^PROMPT')) 'A complian
 Reset
 $script:response = 'n'
 $r = Configure -Prompt
-Assert ($r.Aborted -and $script:writes.Count -eq 0 -and (Printed '^PROMPT: Apply these 9 change\(s\)')) 'Declining the prompt changes nothing.'
+Assert ($r.Aborted -and $script:writes.Count -eq 0 -and (Printed '^PROMPT: Apply these 10 change\(s\)') -and (Printed 'if still required after parent changes')) 'Declining the prompt changes nothing.'
+
+Reset
+$script:iis.Apps['Legacy/'].selectiveLogging = $script:iis.Server.selectiveLogging
+$r = Configure
+Assert ($r.Errors -eq 0 -and $script:iis.Apps['Legacy/'].selectiveLogging -eq 'LogAll' -and -not $script:iis.Apps['Default Web Site/'].Count) 'Equal explicit application settings are fixed after the server, while inherited settings stay inherited.'
+Assert (@($r.Rules | Where-Object { $_.State -ne 'Ready' }).Count -eq 0) 'All rules are ready in one run even with an identical override.'
+$before = $script:writes.Count
+$again = Configure
+Assert ($again.Errors -eq 0 -and $script:writes.Count -eq $before) 'No second write or backup is needed for a formerly identical override.'
+
+# Count appcmd invocations instead of timing mock operations. A full reread on each
+# write used to issue 1,690 calls with 25 applications.
+$script:iis.Apps = [ordered]@{}
+foreach ($idx in 1..25) { $script:iis.Apps["App$idx/"] = [ordered]@{ selectiveLogging = 'LogError' } }
+$script:appcmdCalls = 0
+$r = Configure -Control W3cLogging
+Assert ($r.Errors -eq 0 -and @($r.Results | Where-Object Status -eq 'Applied').Count -eq 25 -and $script:appcmdCalls -le 270) "Scoped readbacks for 25 apps ($script:appcmdCalls appcmd calls)."
 
 # --- Settings that are reported, not changed -----------------------------------------------------
 Reset
 $script:iis.Mode = 'CentralBinary'
+Assert ((Invoke-WelaIisAuditing).Errors -eq 1) 'Audit fails when central binary logging blocks W3C.'
 $r = Configure
 Assert ($r.Errors -eq 1 -and (Row $r 'Central logging').Status -ceq 'Blocked' -and -not @($script:writes | Where-Object { $_ -like '*applicationHost/log*' }).Count) 'Central binary logging is reported, not converted.'
 Assert ($script:iis.Server.selectiveLogging -ceq 'LogAll' -and $script:masks[$fs] -eq 3) 'The other settings are still applied.'
@@ -171,28 +206,80 @@ Reset
 $script:iis.Module.Global = $false; $script:iis.Module.Server = $false
 $a = Invoke-WelaIisAuditing -Action Audit
 $m = Scope $a 'IIS HTTP Logging module'
-Assert ($a.Errors -eq 0 -and $m.Status -ceq 'Blocked' -and $m.Diagnostic -match 'not installed' -and $a.Plan.W3c.Status -ceq 'Blocked' -and (Printed '\[BLOCKED\] IIS HTTP Logging module')) 'A missing HTTP Logging role service is reported as blocked.'
+Assert ($a.Errors -eq 1 -and $m.Status -ceq 'Blocked' -and $m.Diagnostic -match 'not installed' -and $a.Plan.W3c.Status -ceq 'Blocked' -and (Printed '\[BLOCKED\] IIS HTTP Logging module')) 'A missing HTTP Logging role service is reported as blocked and fails Audit.'
 Assert (@($a.Rules | Where-Object { $_.Id -like 'kumade-*' -and ($_.Missing -join ' ') -match 'HttpLoggingModule' }).Count -eq 2 -and ((Rule $a.Rules '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5').Missing -join ' ') -notmatch 'HTTP Logging') 'Only the W3C rules depend on the logging module.'
 $r = Configure
 Assert ($r.Errors -eq 1 -and (Row $r 'IIS HTTP Logging module').Status -ceq 'Blocked' -and $script:iis.Server.selectiveLogging -ceq 'LogAll' -and $script:masks[$fs] -eq 3) 'Configure reports the missing module without installing it and applies the other settings.'
 Reset
 $script:iis.Module.Server = $false
 $a = Invoke-WelaIisAuditing -Action Audit
-Assert ((Scope $a 'IIS HTTP Logging module').Diagnostic -match 'not enabled') 'An installed but disabled module is reported as not enabled.'
+Assert ($a.Errors -eq 1 -and (Scope $a 'IIS HTTP Logging module').Diagnostic -match 'not enabled') 'An installed but disabled module is reported as not enabled.'
+
+Reset
+$null = Configure
+$script:iis.Module.DisabledApps = @('Legacy/')
+$a = Invoke-WelaIisAuditing
+Assert ($a.Errors -eq 1 -and (Scope $a "IIS HTTP Logging module for 'Legacy/'").Status -eq 'Blocked') 'An application can disable the server module.'
+Assert (@($a.Rules | Where-Object { $_.State -eq 'Missing' -and $_.Id -like 'kumade-*' -and ($_.Missing -join ' ') -match 'Legacy/' }).Count -eq 2) 'An application override blocks both W3C rule groups.'
+$before = $script:writes.Count
+$r = Configure -Control W3cLogging
+Assert ($r.Errors -eq 1 -and $script:writes.Count -eq $before) 'Module overrides are reported without reinstalling or editing modules.'
+
+Reset
+$script:iis.Mode = 'Unexpected'
+Assert ((Invoke-WelaIisAuditing).Errors -eq 1) 'An unknown central mode fails Audit even when other scopes can be read.'
 
 Reset
 $script:installed = $false
 $a = Invoke-WelaIisAuditing -Action Audit
 Assert ($a.Errors -eq 0 -and $a.Plan.Sacl.Status -ceq 'NotInstalled' -and $a.Plan.W3c.Status -ceq 'NotInstalled' -and @($a.Rules | Where-Object { $_.State -ne 'NotApplicable' }).Count -eq 0) 'Hosts without IIS are not applicable.'
 $r = Configure
-Assert ($r.Errors -eq 0 -and -not @($script:writes | Where-Object { $_ -like 'sacl:*' -or $_ -like 'appcmd:*' -or $_ -eq 'backup' }).Count) 'No SACL or IIS change without IIS.'
+Assert ($r.Errors -eq 0 -and $script:writes.Count -eq 0 -and $script:privilegeRequests -eq 0 -and $script:appcmdCalls -eq 0) 'No system-wide changes without W3SVC, even if the management tools exist.'
+
+Reset
+$script:hasAppcmd = $false
+$a = Invoke-WelaIisAuditing
+$r = Configure -Prompt
+Assert ($a.Errors -eq 1 -and $r.Errors -eq 1 -and (Printed 'appcmd.exe is unavailable') -and $script:writes.Count -eq 0 -and -not (Printed '^PROMPT:')) 'Missing appcmd with IIS installed is an error and prevents all writes.'
 
 Reset
 $script:precedence = [pscustomobject]@{ State = 'Unknown'; Value = '1'; Type = 'String' }
+Assert ((Invoke-WelaIisAuditing).Errors -eq 1) 'Unknown precedence fails Audit.'
 $r = Configure -Control AuditPolicy
 Assert ($r.Errors -eq 1 -and $script:writes -notcontains 'precedence' -and $script:masks[$reg] -eq 0 -and (Row $r 'SCENoApplyLegacyAuditPolicy').Status -ceq 'Failed') 'An unexpected precedence value is kept and blocks the subcategory writes.'
 
 # --- Rechecks between the plan and each write ------------------------------------------------------
+Reset
+$script:onPrompt = { $script:installed = $false }
+$r = Configure -Prompt
+Assert ($r.Errors -eq 1 -and $script:writes.Count -eq 0) 'Losing IIS during confirmation stops all changes.'
+
+Reset
+$script:precedence = [pscustomobject]@{ State = 'Enabled'; Value = 1; Type = 'DWord' }
+$script:onPrompt = { $script:precedence = [pscustomobject]@{ State = 'Unknown'; Value = 5; Type = 'DWord' } }
+$r = Configure -Prompt -Control AuditPolicy
+Assert ($r.Errors -eq 1 -and $script:writes.Count -eq 0) 'An initially enabled precedence is rechecked before auditpol.'
+
+Reset
+$script:onAuditpol = { $script:precedence = [pscustomobject]@{ State = 'Disabled'; Value = 0; Type = 'DWord' } }
+$r = Configure -Control AuditPolicy
+Assert ($r.Errors -eq 1 -and $script:masks[$fs] -eq 3 -and $script:masks[$reg] -eq 0) 'A precedence change between subcategory writes stops the second write.'
+
+Reset
+$script:onAuditpol = { if ($script:masks[$reg] -eq 1) { $script:masks[$fs] = 2 } }
+$r = Configure -Control AuditPolicy
+Assert ($r.Errors -eq 1 -and (Row $r 'AuditPolicy').Status -eq 'Failed') 'The final inventory catches a setting reverted after successful readback.'
+
+Reset
+$script:onPrompt = { $script:iis.Apps.Remove('Legacy/') }
+$r = Configure -Prompt -Control W3cLogging
+Assert ($r.Errors -eq 1 -and (Row $r "Request logging for 'Legacy/'").Detail -match 'no longer exists' -and -not @($script:writes | Where-Object { $_ -like 'appcmd:set config Legacy/*' }).Count) 'A vanished application must not receive a new configuration path.'
+
+Reset
+$script:onPrompt = { $script:iis.Apps['New/'] = [ordered]@{ dontLog = 'true' } }
+$r = Configure -Prompt -Control W3cLogging
+Assert ($r.Errors -eq 1 -and (Row $r 'W3cLogging').Status -eq 'Failed' -and $script:iis.Apps['New/'].dontLog -eq 'true') 'A newly discovered override fails final verification without an unapproved write.'
+
 Reset
 $script:onPrompt = { $script:precedence = [pscustomobject]@{ State = 'Unknown'; Value = 5; Type = 'DWord' } }
 $r = Configure -Prompt -Control AuditPolicy
@@ -236,11 +323,21 @@ $r = Configure -Control Sacl
 Assert ($r.Errors -eq 2 -and -not @($script:writes | Where-Object { $_ -like 'sacl:*' }).Count) 'Unreadable SACLs are not written.'
 
 $t = [pscustomobject]@{ Mask = 9; Flags = 66 }
-foreach ($case in @(@{ Flags = 0x40 + 2 + 0x10; Ok = $false }, @{ Flags = 0x40 + 2 + 0x08; Ok = $false }, @{ Flags = 0x80 + 2; Ok = $false }, @{ Flags = 0x40; Ok = $false }, @{ Flags = 0xC2; Ok = $true })) {
+foreach ($case in @(@{ Flags = 0x52; Ok = $true }, @{ Flags = 0x4A; Ok = $false }, @{ Flags = 0x46; Ok = $false }, @{ Flags = 0x82; Ok = $false }, @{ Flags = 0x40; Ok = $false }, @{ Flags = 0xC2; Ok = $true })) {
     Assert ((Test-WelaIisSaclCompliant @([pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 0x2001F; Flags = $case.Flags; Ordinary = $true }) $t) -eq $case.Ok) "Audit entry flags $($case.Flags)."
 }
 Assert (-not (Test-WelaIisSaclCompliant @([pscustomobject]@{ Sid = 'S-1-5-11'; Mask = 9; Flags = 66; Ordinary = $true }) $t)) 'Another principal does not cover every worker identity.'
 Assert (-not (Test-WelaIisSaclCompliant @([pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 1; Flags = 66; Ordinary = $true }) $t)) 'Partial rights do not count.'
+Assert (-not (Test-WelaIisSaclCompliant @([pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 9; Flags = 66; Ordinary = $false }) $t)) 'Conditional entries do not establish unconditional coverage.'
+Reset
+$script:acl[$webadmin] = @([pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 1; Flags = 0x50; Ordinary = $true })
+$script:acl[$autogen] = @(
+    [pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 9; Flags = 0x40; Ordinary = $true }
+    [pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 1; Flags = 0x4A; Ordinary = $true }
+    [pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 8; Flags = 0x52; Ordinary = $true }
+)
+$r = Configure -Control Sacl
+Assert ($r.Errors -eq 0 -and $script:writes.Count -eq 0) 'Effective inherited and split entries already cover the file, registry key and subkeys.'
 Assert ((Get-WelaIisMergedFlags 'Date, Time ,Cookie' @('Date', 'ClientIP')) -ceq 'Date,Time,Cookie,ClientIP') 'Flag merging trims, keeps and appends.'
 
 [Console]::WriteLine("PASS: $script:assertions IIS auditing assertions.")

@@ -18,11 +18,23 @@ foreach ($case in @(
     @{ Args = @('iis-auditing', '-IisAuditAction', 'Plan'); Pattern = "Invalid -IisAuditAction 'Plan'" },
     @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', '-IisAuditControl', 'Bogus'); Pattern = "Invalid -IisAuditControl 'Bogus'" },
     @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', '-IisAuditControl', 'AuditPolicy,Bogus'); Pattern = "Invalid -IisAuditControl 'Bogus'" },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', '-IisAuditControl', ','); Pattern = 'non-empty control names' },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', '-IisAuditControl', 'Sacl, '); Pattern = 'non-empty control names' },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', '-IisAuditContro1', 'W3cLogging'); Pattern = 'Unexpected arguments' },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', '-WhatIf'); Pattern = 'Unexpected arguments' },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', 'W3cLogging'); Pattern = 'Unexpected arguments' },
     @{ Args = @('iis-auditing', '-IisAuditControl', 'Sacl'); Pattern = 'only used with' },
     @{ Args = @('iis-auditing', '-IisAuditAction', 'Audit', '-Auto'); Pattern = 'only used with' }
 )) {
     $r = Wela $case.Args
     Assert ($r.ExitCode -eq 1 -and $r.Output -match [regex]::Escape($case.Pattern) -and $r.Output -notmatch 'Checking the logging') "$($case.Args -join ' ') is rejected before any read: $($r.Output)"
+}
+# -File can drop empty arguments in Windows PowerShell. Exercise PowerShell's
+# parameter binding directly, without passing -Auto to a real host.
+foreach ($empty in @("''", '@()', '$null')) {
+    $cmd = "& '$($wela.Replace("'", "''"))' iis-auditing -IisAuditAction Configure -IisAuditControl $empty"
+    $output = (& $engine -NoLogo -NoProfile -NonInteractive -Command $cmd 2>&1 | Out-String)
+    Assert ($LASTEXITCODE -eq 1 -and $output -match 'non-empty control names' -and $output -notmatch 'Checking the logging') "Explicit empty control $empty is rejected before any read: $output"
 }
 if (($null -ne $IsWindows) -and -not $IsWindows) {
     $r = Wela @('iis-auditing')

@@ -60,10 +60,11 @@ $null = Enable-WelaPrivilege -Privileges @('SeSecurityPrivilege')
 # Hosted images ship IIS without the HTTP Logging role service. Audit it as shipped first.
 $installed = Test-Path -LiteralPath $appcmd
 $preModule = @()
-if ($installed) {
+if ($installed -and (Test-WelaIisWebService)) {
     $pre = Public 'preinstall-audit' @()
-    Assert ($pre.ExitCode -eq 0) "Audit runs on the image as shipped: $($pre.Output)"
-    $preModule = @((Get-WelaIisW3cPlan).Scopes | Where-Object { $_.Id -eq 'IIS HTTP Logging module' })
+    $preLogging = Get-WelaIisW3cPlan
+    Assert ($pre.ExitCode -eq [int]($preLogging.Status -ne 'Read')) "Audit exits nonzero for blocked or unreadable logging: $($pre.Output)"
+    $preModule = @($preLogging.Scopes | Where-Object { $_.Id -eq 'IIS HTTP Logging module' })
     if ($preModule.Count) { Assert ($pre.Output -match '\[BLOCKED\] IIS HTTP Logging module' -and $pre.Output -match '\[MISSING\] NemesIIS request rules') 'A missing HTTP Logging role service blocks the W3C rules.' }
 }
 $null = Native 'dism.exe' @('/online', '/enable-feature', '/all', '/norestart', '/featurename:IIS-WebServerRole', '/featurename:IIS-WebServer', '/featurename:IIS-HttpLogging', '/featurename:IIS-DefaultDocument', '/featurename:IIS-StaticContent', '/featurename:IIS-HttpErrors', '/featurename:IIS-ASPNET45') @(0, 3010)
@@ -85,11 +86,20 @@ foreach ($t in $targets) {
 Save 'original.json' @{ PreinstalledIis = $installed; PreinstallModuleScope = $preModule; Masks = $originalMasks; Precedence = $originalPrecedence; Targets = $targets; Descriptors = $originalSacl; Dacls = $originalDacl; Engine = $PSVersionTable.PSVersion.ToString(); Build = [Environment]::OSVersion.Version.ToString(); Commit = $env:GITHUB_SHA }
 Assert (@($targets | Where-Object Kind -eq 'FileSystem').Count -ge 1) 'The component store holds at least one aspnet_webadmin default.aspx.'
 $autogen = @($targets | Where-Object Kind -eq 'Registry')
+# Exercise real .NET ACEs in memory without adding a conditional entry to a system object.
+$everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+$callback = [Security.AccessControl.CommonAce]::new([Security.AccessControl.AceFlags]0x40, [Security.AccessControl.AceQualifier]::SystemAudit, 1, $everyone, $true, $null)
+Assert (-not (ConvertTo-WelaIisAceRows @($callback)).Ordinary) 'A callback audit ACE is not treated as unconditional.'
 try {
     # Owned non-compliance: no object auditing, a trimmed W3C field list and error-only logging.
     SetMask $fs 0; SetMask $reg 0
     $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/sites', '/siteDefaults.logFile.logExtFileFlags:Date,Time,ClientIP,UriStem,HttpStatus', '/commit:apphost')
+    # Set the application first, so its local override remains when the server is
+    # changed to the same value. Equal effective values cannot prove inheritance.
+    $null = Native $appcmd @('set', 'config', 'Default Web Site/', '-section:system.webServer/httpLogging', '/selectiveLogging:LogError', '/commit:apphost')
     $null = Native $appcmd @('set', 'config', '-section:system.webServer/httpLogging', '/selectiveLogging:LogError', '/commit:apphost')
+    $fixture = [xml]([IO.File]::ReadAllText($apphost))
+    Assert ($null -ne $fixture.SelectSingleNode("//location[@path='Default Web Site' or @path='Default Web Site/']/system.webServer/httpLogging[@selectiveLogging='LogError']")) 'The application has an explicit override matching the server.'
 
     $audit = Public 'audit' @()
     Assert ($audit.ExitCode -eq 0 -and $audit.Output -match '\[MISSING\] File System success auditing' -and $audit.Output -match '\[MISSING\] Site defaults: UriQuery, HttpSubStatus, Win32Status') "Audit reports what is missing: $($audit.Output)"
@@ -106,6 +116,7 @@ try {
     $flags = @(SiteDefaultFlags)
     foreach ($field in $WelaIisW3cFields) { Assert ($flags -contains $field) "Site defaults log $field." }
     Assert (([xml](Native $appcmd @('list', 'config', '-section:system.webServer/httpLogging', '/config:*', '/xml'))).SelectSingleNode('//*[@selectiveLogging]').GetAttribute('selectiveLogging') -ceq 'LogAll') 'Every request is logged.'
+    Assert ((Read-WelaIisHttpLogging 'Default Web Site/').selectiveLogging -eq 'LogAll') 'The matching application override is fixed in the first run.'
     $newBackups = @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })
     Assert ($newBackups.Count -eq 1 -and $configure.Output -match [regex]::Escape("appcmd restore backup $($newBackups[0])")) 'IIS configuration is backed up once and the restore command is printed.'
     $after = Get-WelaIisAuditPlan
