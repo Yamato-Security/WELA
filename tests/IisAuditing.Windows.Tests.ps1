@@ -11,7 +11,7 @@ $root=Join-Path $env:RUNNER_TEMP ('wela-iis-auditing-'+[guid]::NewGuid().ToStrin
 $fs='0cce921d-69ae-11d9-bed3-505054503030';$reg='0cce921e-69ae-11d9-bed3-505054503030'
 $appcmd=Join-Path $env:SystemRoot 'System32\inetsrv\appcmd.exe';$apphost=Join-Path $env:SystemRoot 'System32\inetsrv\config\applicationHost.config'
 function Assert($Value,$Message){if(-not $Value){throw $Message};$script:count++}
-function Save($Name,$Value){ConvertTo-Json -InputObject $Value -Depth 24|Set-Content -LiteralPath (Join-Path $root $Name) -Encoding UTF8}
+function Save($Name,$Value){ConvertTo-Json -InputObject $Value -Depth 10|Set-Content -LiteralPath (Join-Path $root $Name) -Encoding UTF8}
 function Native([string]$File,[string[]]$Arguments,[int[]]$Codes=@(0)){
     $prior=$ErrorActionPreference;$ErrorActionPreference='Continue';$global:LASTEXITCODE=$null
     $out=@(& $File @Arguments 2>&1);$code=$global:LASTEXITCODE;$ErrorActionPreference=$prior
@@ -114,10 +114,11 @@ try{
     $deadline=(Get-Date).AddSeconds(60)
     do{
         Start-Sleep -Seconds 3
-        $fileEvents=Events 4663 $since {$files -icontains $_.ObjectName -and $_.AccessList -match '%%4416'}
-        $keyEvents=if($key){Events 4663 $since {$_.ObjectName -ieq $key -and $_.AccessList -match '%%4432|%%4435'}}
+        # @() keeps one event countable: Windows PowerShell 5.1 has no .Count on a single [pscustomobject].
+        $fileEvents=@(Events 4663 $since {$files -icontains $_.ObjectName -and $_.AccessList -match '%%4416'})
+        $keyEvents=@(if($key){Events 4663 $since {$_.ObjectName -ieq $key -and $_.AccessList -match '%%4432|%%4435'}})
     }while((Get-Date) -lt $deadline -and (-not $fileEvents.Count -or ($key -and -not $keyEvents.Count)))
-    Start-Sleep -Seconds 5;$fileEvents=Events 4663 $since {$files -icontains $_.ObjectName -and $_.AccessList -match '%%4416'}
+    Start-Sleep -Seconds 5;$fileEvents=@(Events 4663 $since {$files -icontains $_.ObjectName -and $_.AccessList -match '%%4416'})
     # Per-file outcome and hard links: the rule matches the WinSxS name, so record which names Windows logged.
     $perFile=@(foreach($f in $files){$links=@();try{$links=@((Native 'fsutil.exe' @('hardlink','list',$f)) -split "`r?`n"|Where-Object{$_})}catch{$links=@("fsutil: $_")};[pscustomobject]@{Path=$f;Events=@($fileEvents|Where-Object{$_.ObjectName -ieq $f}).Count;Links=$links}})
     $near=@(foreach($id in 4656,4663){Events $id $since {$_.ObjectName -match 'webadmin|AutoGenKeys'}})
@@ -132,10 +133,10 @@ try{
     $logDir=Join-Path $directory "W3SVC$siteId";$lines=@();$deadline=(Get-Date).AddSeconds(60)
     do{
         $null=Native 'netsh.exe' @('http','flush','logbuffer')
-        if(Test-Path -LiteralPath $logDir){$log=Get-ChildItem -LiteralPath $logDir -Filter *.log|Sort-Object LastWriteTime|Select-Object -Last 1;if($log){$lines=@(Get-Content -LiteralPath $log.FullName)}}
+        if(Test-Path -LiteralPath $logDir){$log=Get-ChildItem -LiteralPath $logDir -Filter *.log|Sort-Object LastWriteTime|Select-Object -Last 1;if($log){$lines=@((Get-Content -Raw -LiteralPath $log.FullName) -split "`r?`n"|Where-Object{$_})}}
         if(@($lines|Where-Object{$_ -match '/wela~1\.htm probe=1 '}).Count){break};Start-Sleep -Seconds 3
     }while((Get-Date) -lt $deadline)
-    Save 'iis-diagnostics.json' @{SiteId=$siteId;Directory=$directory;Listing=@(if(Test-Path -LiteralPath $directory){Get-ChildItem -LiteralPath $directory -Recurse -Name});Modules=@(([xml](Native $appcmd @('list','module','/xml'))).SelectNodes('//MODULE')|ForEach-Object{$_.GetAttribute('MODULE.NAME')});Tail=@($lines|Select-Object -Last 20)}
+    Save 'iis-diagnostics.json' @{SiteId=$siteId;Directory=$directory;Listing=@(if(Test-Path -LiteralPath $directory){((Get-ChildItem -LiteralPath $directory -Recurse -Name) -join "`n") -split "`n"});Modules=@(([xml](Native $appcmd @('list','module','/xml'))).SelectNodes('//MODULE')|ForEach-Object{$_.GetAttribute('MODULE.NAME')});Tail=@($lines|Select-Object -Last 20)}
     Assert ($lines.Count) "IIS wrote a W3C log in $logDir."
     $header=@($lines|Where-Object{$_ -like '#Fields:*'})[-1]
     foreach($field in @('date','time','c-ip','cs-uri-stem','cs-uri-query','sc-status','sc-substatus','sc-win32-status')){Assert ((($header -split ' ')|Select-Object -Skip 1) -contains $field) "W3C header has $field."}
