@@ -87,9 +87,11 @@ Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
 
 `"propagation": "NoPropagateInherit"`を指定したエントリは、そのキーと直下のサブキーだけを対象にします。WELAはこれを`HKLM\SYSTEM\CurrentControlSet\Control`に使用し、`Control`ツリー全体を監査せずに、`SafeBoot\AlternateShell`、`Terminal Server\fDenyTSConnections`、後から作成された`MiniNt`キーなどの値の変更を記録します。`Services`にも使用し、新しいサービスの作成と、各サービスキーの`ImagePath`や`Start`などの値の変更を記録します。サービスの`Performance`と`Config`サブキーは、svchostが常に書き込み権限で開くため対象外です。
 
-レジストリで`*`を展開するのは、`Services\*\Parameters`と`Services\*\NetworkProvider`のサービス名の部分だけです。読み取り専用の監査では`Services\*\Instances`も確認します。`SOFTWARE\Classes\*\ShellEx`の`*`は、文字どおり`*`という名前のキーです。サービスの監査結果は、新規追加、設定済み、対象なし、保護対象、失敗の件数に分けて表示します。
+レジストリで`*`を展開するのは`Services\*\Parameters`、`Services\*\NetworkProvider`、`Services\*\Instances`、`Services\*\Parameters\Instances`のサービス名だけです。後者2つは[ミニフィルターの新旧の配置](https://learn.microsoft.com/ja-jp/windows-hardware/drivers/ifs/creating-an-inf-file-for-a-minifilter-driver)に対応し、ドライバーの高度の変更を監査します。`Services\null\Instance`も対象です。既存のインスタンスキーに継承可能な`SetValue`監査を設定し、その設定を確認してから従来のツリー全体の監査を解除します。存在しないサービスキーは作成しません。`SOFTWARE\Classes\*\ShellEx`の`*`は文字どおり`*`という名前のキーです。
 
-Windowsが`WdFilter\Parameters`と`WdNisSvc\Parameters`への書き込みを拒否した場合は、移行によって失われる継承元の監査エントリがないことを確認できた場合に限り、該当するキーを`protected`として表示し、処理を続行します。実際の監査状態は`sacl-auditing`で確認してください。その他のサービス監査エラーが発生した場合は移行を中止し、終了コードは0以外になります。サービスをインストールした後は、新しいサブキーも監査対象に含めるため、`configure-sacl`を再実行してください。
+サービスの監査結果は、新規追加、設定済み、対象なし、保護対象、失敗の件数に分けて表示します。Windowsが`WdFilter\Parameters`または`WdNisSvc\Parameters`への書き込みを拒否した場合は、移行によって失われる継承元の監査エントリがないことを確認できた場合に限り、該当するキーを`protected`として表示し、処理を続行します。その他のサービス監査エラーが発生した場合は移行を中止し、終了コードは0以外になります。
+
+読み取り専用の監査では書き込みの可否をテストしません。既定の`Services\*\Parameters`のうち、上記2つのDefenderキーが読み取り可能で必要な監査エントリがなく、保護すべき継承エントリもない場合は`ProtectedScope`に分類します。これらのキーは確認済み件数に含めません。残りの対象を1件以上確認でき、設定の不足や読み取りエラーがなければ`Ready`と判定します。除外したキーは`SaclReason`で確認してください。サービスをインストールした後は、新しいサブキーも対象に含めるため`configure-sacl`を再実行してください。
 
 `WinSock2\Parameters`の`AutodialDLL`値の変更と、WinSockのプロトコルカタログおよび名前空間カタログの変更は別々に確認します。既定では`Parameters`直下の値の変更を監査します。イベントが大量に発生するカタログ配下は対象外なので、カタログを監視するルールの判定が`Missing`になる場合があります。
 
@@ -97,7 +99,7 @@ Windowsが`WdFilter\Parameters`と`WdNisSvc\Parameters`への書き込みを拒�
 
 旧バージョンでは、`Services`と`WinSock2\Parameters`配下のすべてのキーを監査していた場合があります。`-Auto`を含む通常の実行では既存の監査エントリを残します。`registry`にある2つの`legacy_only`エントリは、旧バージョンで設定ファイルだけを更新したときに監査対象が減らないようにするためのものです。現行版ではこの2つを無視します。スクリプトと設定ファイルを一緒に更新してください。
 
-**移行前に既存の監査エントリを確認してください。** 監査エントリ自体には、誰が設定したかを示す情報がありません。管理者が同じ設定を追加した可能性があります。広い範囲を意図的に監査している場合や設定の経緯が不明な場合は、既存の設定を維持してください。移行する場合は、現在のSACLをバックアップし、管理者権限でPowerShellを開いて次のコマンドを実行します。
+重複する監査エントリがあっても通常実行では警告を表示して設定を残します。明示的に移行を指定した場合は、同一の候補が複数あると処理を中止します。\n\n**移行前に既存の監査エントリを確認してください。** 監査エントリ自体には、誰が設定したかを示す情報がありません。管理者が同じ設定を追加した可能性があります。広い範囲を意図的に監査している場合や設定の経緯が不明な場合は、既存の設定を維持してください。移行する場合は、現在のSACLをバックアップし、管理者権限でPowerShellを開いて次のコマンドを実行します。
 
 ```powershell
 .\WELA.ps1 configure-sacl -MigrateServiceAuditing

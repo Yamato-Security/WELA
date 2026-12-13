@@ -427,6 +427,19 @@ function Get-WelaSaclPolicies {
     return $policies
 }
 
+function Test-WelaDefenderServiceTarget {
+    # Only the stock, direct SetValue template can have this scope exception.
+    param($Target)
+    return ($Target.Group -eq 'default' -and $Target.Kind -eq 'Registry' -and
+        $Target.Key -eq "$script:WelaServicesRoot\*\Parameters" -and $Target.Mask -eq 2 -and $Target.Flags -eq 192 -and
+        $Target.Display -in "$script:WelaServicesRoot\WdFilter\Parameters","$script:WelaServicesRoot\WdNisSvc\Parameters")
+}
+
+function Test-WelaInheritedServiceAudit {
+    param($Aces, $Target)
+    return (@($Aces | Where-Object { ($_.Flags -band 0x10) -and ($_.Mask -band $Target.Mask) }).Count -gt 0)
+}
+
 function Read-WelaSaclObjects {
     param($Objects, $Policies)
     foreach ($target in $Objects) {
@@ -442,6 +455,13 @@ function Read-WelaSaclObjects {
                 $covered = Get-WelaIisSaclMask $aces ($target.Flags -band 0x7F)
                 if ($target.Flags -band 0x80) { $failure = Get-WelaIisSaclMask $aces ($target.Flags -band 0xBF) }
                 $state = if (($covered -band $target.Mask) -eq $target.Mask) { 'Present' } else { 'Missing' }
+                # Read-only inspection cannot prove that a write would be denied.
+                # Keep the exception visible and never count it as a verified key.
+                if ($state -eq 'Missing' -and (Test-WelaDefenderServiceTarget $target) -and
+                    -not (Test-WelaInheritedServiceAudit $aces $target)) {
+                    $state = 'ProtectedScope'
+                    $detail = 'Defender exception. SetValue auditing missing. Write access was not tested.'
+                }
             } catch {
                 $state = Get-WelaSaclErrorState $_.Exception
                 $detail = $_.Exception.GetBaseException().Message
@@ -512,6 +532,7 @@ function Get-WelaSaclRuleResults {
         $policyGuid = $null
         $missing = [Collections.Generic.List[string]]::new()
         $present = 0
+        $excluded = [Collections.Generic.List[string]]::new()
         $absent = 0
         $unreadable = 0
         $policyOff = 0
@@ -543,7 +564,7 @@ function Get-WelaSaclRuleResults {
                 }
                 foreach ($row in $byTarget[$key]) {
                     if ($row.Sacl -eq 'Absent') { $absent++; continue }
-                    if ($row.Sacl -notin 'Present','Missing' -or $row.Policy -eq 'Unknown') {
+                    if ($row.Sacl -notin 'Present','Missing','ProtectedScope' -or $row.Policy -eq 'Unknown') {
                         $unreadable++
                         $missing.Add("Unverified $($row.Object)")
                         continue
@@ -551,6 +572,10 @@ function Get-WelaSaclRuleResults {
                     if ($row.Policy -ne 'Success') {
                         $policyOff++
                         $missing.Add("$($row.Kind) success auditing disabled")
+                        continue
+                    }
+                    if ($row.Sacl -eq 'ProtectedScope' -and $m.Rights -eq 'SetValue') {
+                        $excluded.Add($row.Object)
                         continue
                     }
                     if (Test-WelaAuditRulePresent $row $m.Rights) {
@@ -567,13 +592,17 @@ function Get-WelaSaclRuleResults {
             } elseif ($unreadable) { 'Unknown' }
             elseif ($policyOff) { 'PolicyDisabled' }
             elseif ($missing.Count) { 'Missing' }
+            elseif ($excluded.Count) { 'ProtectedScope' }
             else { 'Absent' }
             $why = (@($m.Limitation; $missing | Select-Object -Unique -First 3) -ne '') -join ' '
+            if ($excluded.Count) {
+                $why = "$why Excluded Defender keys without verified SetValue auditing: $($excluded -join ', ').".Trim()
+            }
             if ($status -eq 'Absent') { $why = "No installed target. $why".Trim() }
         }
         [pscustomobject]@{
             Id = $rule.id; Title = $rule.title; SourceStatus = $m.SourceStatus; SaclStatus = $status; SaclReason = $why
-            Verified = $present; Absent = $absent; Unverified = $missing.Count
+            Verified = $present; Absent = $absent; Unverified = $missing.Count; ProtectedScope = $excluded.Count
             Rights = $m.Rights; Targets = $m.Targets; PolicyGuid = $policyGuid
         }
     }
@@ -1881,7 +1910,7 @@ function Get-WelaSaclDefinitions {
                 $leaf = ''
                 if ($service) {
                     if ($provision) { throw "Service targets must be existing-only. Refresh audit_sacl_targets.json with update-rules." }
-                    if ($relative -match '^HKLM:\\SYSTEM\\CurrentControlSet\\Services\\\*\\(Parameters|NetworkProvider|Instances)$') {
+                    if ($relative -match '^HKLM:\\SYSTEM\\CurrentControlSet\\Services\\\*\\(Parameters|NetworkProvider|Instances|Parameters\\Instances)$') {
                         $leaf = $Matches[1]
                     } elseif ($relative.Contains('*')) { throw "Invalid service template '$relative'." }
                 }
@@ -2135,6 +2164,9 @@ function Assert-WelaServiceMigrationPlan {
         '' = @(0x10006,198)
         '\*\Parameters' = @(2,192)
         '\*\NetworkProvider' = @(2,192)
+        '\*\Instances' = @(2,194)
+        '\*\Parameters\Instances' = @(2,194)
+        '\null\Instance' = @(2,194)
         '\W32Time\TimeProviders' = @(0x10006,194)
         '\EventLog' = @(2,198)
         '\PortProxy' = @(6,194)
@@ -2180,9 +2212,9 @@ function Set-WelaServiceEntry {
         # Only a denied *write* with a readable, uncovered key can be skipped.
         # If it inherits an audit entry, removing the parent might lose coverage.
         if ($errorCode -is [ComponentModel.Win32Exception] -and $errorCode.NativeErrorCode -eq 5 -and
-            $Target.Display -in "$script:WelaServicesRoot\WdFilter\Parameters","$script:WelaServicesRoot\WdNisSvc\Parameters") {
+            (Test-WelaDefenderServiceTarget $Target)) {
             $existing = @(Read-WelaIisSaclAces $Target)
-            if (-not @($existing | Where-Object { ($_.Flags -band 0x10) -and ($_.Mask -band $Target.Mask) }).Count) {
+            if (-not (Test-WelaInheritedServiceAudit $existing $Target)) {
                 return 'Protected'
             }
         }
@@ -2214,14 +2246,16 @@ function Get-WelaLegacyServiceIndex {
 }
 
 function Get-WelaServiceTrim {
-    param($Target)
+    param($Target, [switch]$DetectOnly)
     if ($Target.Display -eq $script:WelaServicesRoot) { $mask = 0x10006 }
     elseif ($Target.Display -eq $script:WelaWinSockParameters) { $mask = 6 }
     else { throw "Unexpected migration target: $($Target.Display)" }
     $acl = Read-WelaIisRawSacl $Target
     $rows = @(ConvertTo-WelaIisAceRows $acl)
-    if (-not (Test-WelaExplicitServiceEntry $rows $Target)) { throw "Missing replacement on $($Target.Display)." }
     $matchesFound = @(Get-WelaLegacyServiceIndex $rows $mask)
+    # An ordinary run only warns. Never construct a removal or reject duplicates.
+    if ($DetectOnly) { if ($matchesFound.Count) { return $true }; return }
+    if (-not (Test-WelaExplicitServiceEntry $rows $Target)) { throw "Missing replacement on $($Target.Display)." }
     if (-not $matchesFound.Count) { return }
     if ($matchesFound.Count -gt 1) { throw "Ambiguous duplicate entries on $($Target.Display). Review them manually." }
     $before = ConvertTo-WelaIisSaclImage $acl
@@ -2243,7 +2277,7 @@ function Complete-WelaServiceMigration {
     # A parent change can alter the inherited part of the child SACL. Plan and
     # apply the WinSock change first. Keep Services intact until the last write.
     $changes = @(foreach ($key in $script:WelaWinSockParameters, $script:WelaServicesRoot) {
-        if ($Roots.ContainsKey($key)) { Get-WelaServiceTrim $Roots[$key] }
+        if ($Roots.ContainsKey($key)) { Get-WelaServiceTrim $Roots[$key] -DetectOnly:(-not $Migrate) }
     })
     if (-not $changes.Count) { return }
     if (-not $Migrate) {

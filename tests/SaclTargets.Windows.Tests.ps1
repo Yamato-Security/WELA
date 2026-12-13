@@ -52,7 +52,9 @@ public static bool Enable(string p) { IntPtr t; long l; if (!OpenProcessToken(Ge
 Assert ([WelaFixture.Priv]::Enable('SeSecurityPrivilege')) 'The fixture can read SACLs.'
 
 # Keys whose creation changes Windows. Those absent now must still be absent after every run.
-$neverCreate = @('SYSTEM\CurrentControlSet\Control\MiniNt', 'SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps',
+$neverCreate = @('SYSTEM\CurrentControlSet\Control\MiniNt', 'SYSTEM\CurrentControlSet\Services\null\Instance',
+                 'SYSTEM\CurrentControlSet\Services\W32Time\Instances','SYSTEM\CurrentControlSet\Services\W32Time\Parameters\Instances',
+                 'SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps',
                  'SOFTWARE\Microsoft\Office test', 'SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls')
 $mustStayAbsent = @($neverCreate | Where-Object { -not (Exists $_) })
 $neverCreate | ForEach-Object { "$_ present before: $(Exists $_)" } | Set-Content -LiteralPath (Join-Path $root 'preflight.txt') -Encoding UTF8
@@ -179,9 +181,27 @@ $ruleRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Rules.csv'))
 foreach ($name in 'WdFilter','WdNisSvc') {
     $label = "HKLM:\$svc\$name\Parameters"
     if ($first.Contains("[WARN] $label : Windows denied")) {
-        Assert (@($targetRows | Where-Object { $_.Object -eq $label -and $_.Sacl -eq 'Missing' }).Count -eq 1) "Protected key $label has no false coverage."
+        Assert (@($targetRows | Where-Object { $_.Object -eq $label -and $_.Sacl -eq 'ProtectedScope' -and -not ([int]$_.SuccessMask -band 2) }).Count -eq 1) "Protected key $label has no false coverage."
     }
 }
+$dll = @($ruleRows | Where-Object Id -like '7d12e91a-*')
+$exceptions = @($targetRows | Where-Object Sacl -eq ProtectedScope)
+Assert ($dll.Count -eq 1 -and $dll[0].SaclStatus -eq 'Ready' -and [int]$dll[0].Verified -gt 0 -and [int]$dll[0].Unverified -eq 0 -and [int]$dll[0].ProtectedScope -eq $exceptions.Count) 'ServiceDll is verified on the applicable keys, with protected exceptions listed separately.'
+foreach ($excluded in $exceptions) {
+    Assert ($dll[0].SaclReason.Contains($excluded.Object)) "Rule report identifies $($excluded.Object)."
+}
+$instanceKeys = @("HKLM:\$svc\*\Instances","HKLM:\$svc\*\Parameters\Instances","HKLM:\$svc\null\Instance")
+$installedInstances = @($targetRows | Where-Object { $_.Key -in $instanceKeys -and $_.Sacl -ne 'Absent' })
+Assert ($installedInstances.Count -gt 0) 'At least one instance subtree was present for migration.'
+foreach ($row in $installedInstances) {
+    $entries = @(AuditRules $row.Object.Substring(6) | Where-Object {
+        -not $_.IsInherited -and $_.InheritanceFlags -eq 'ContainerInherit' -and $_.PropagationFlags -eq 'None' -and
+        ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::SetValue)
+    })
+    Assert ($row.Sacl -eq 'Present' -and $entries.Count -gt 0) "An explicit, inheritable SetValue entry survived migration on $($row.Object)."
+}
+Assert (@($ruleRows | Where-Object { $_.Id -like '42144fcb-*' -and $_.SaclStatus -eq 'Ready' }).Count -eq 1) 'Installed minifilter instance trees keep Sysmon altitude auditing after migration.'
+Write-Host "Verified instance roots after migration: $($installedInstances.Count). ServiceDll verified: $($dll[0].Verified), exceptions: $($exceptions.Count)."
 $blocked = @($targetRows | Where-Object { $_.Sacl -eq 'Unknown' -or $_.Policy -eq 'Unknown' })
 Assert ($checkExit -eq [int]($blocked.Count -gt 0)) 'The exit code distinguishes blocked inspection from missing entries.'
 $afterControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })

@@ -32,7 +32,7 @@ foreach ($section in $registrySections + $userSections) {
         }
         if ($name.Contains('*')) {
             Assert ($section -eq 'registry_existing') "$name must be existing-only."
-            Assert ($name -match '^HKLM:\\SYSTEM\\CurrentControlSet\\Services\\\*\\(Parameters|NetworkProvider)$' -or
+            Assert ($name -match '^HKLM:\\SYSTEM\\CurrentControlSet\\Services\\\*\\(Parameters|NetworkProvider|Instances|Parameters\\Instances)$' -or
                 $name -match '^HKLM:\\SOFTWARE\\(Wow6432Node\\)?Classes\\\*\\ShellEx\\(ContextMenuHandlers|PropertySheetHandlers)$') "Unrecognized literal or service template: $name"
         }
         if ($t.PSObject.Properties['propagation']) {

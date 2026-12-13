@@ -328,6 +328,30 @@
       "note": "Network provider DLL of every existing service (Potential Credential Dumping Attempt Using New NetworkProvider - REG)"
     },
     {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\Instances",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Installed minifilter instance keys and their descendants (Sysmon Driver Altitude Change)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\Parameters\\Instances",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Minifilter instances under Parameters on recent Windows versions (Sysmon Driver Altitude Change)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\null\\Instance",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Existing null service instance key and its descendants (Pandemic Registry Key)"
+    },
+    {
       "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\TimeProviders",
       "inherit": true,
       "rights": [
@@ -3235,22 +3259,6 @@
   },
   "audit_only": {
     "registry_existing": [
-      {
-        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\Instances",
-        "inherit": true,
-        "rights": [
-          "SetValue"
-        ],
-        "note": "Installed service instance configuration"
-      },
-      {
-        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\null\\Instance",
-        "inherit": true,
-        "rights": [
-          "SetValue"
-        ],
-        "note": "Instance data of the null service"
-      },
       {
         "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters",
         "inherit": false,

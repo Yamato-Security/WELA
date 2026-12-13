@@ -188,7 +188,94 @@ function Get-WelaServiceNames {
     'Example[1]'
 }
 $expanded = @(Get-WelaSaclObjects $svcDefs)
-Assert ($script:enumerations -eq 1 -and @($expanded | Where-Object { $_.Display.Contains('\Example[1]\') }).Count -eq 2) 'Expand only the service component once, keeping service names literal.'
+Assert ($script:enumerations -eq 1 -and @($expanded | Where-Object { $_.Display.Contains('\Example[1]\') }).Count -eq 4) 'Expand only the service component once, keeping service names literal.'
+# Exercise the same templates used by both read-only reporting and migration.
+& {
+    $instanceKeys = @("$WelaServicesRoot\*\Instances","$WelaServicesRoot\*\Parameters\Instances","$WelaServicesRoot\null\Instance")
+    foreach ($path in $instanceKeys) {
+        $def = @($svcDefs | Where-Object Key -eq $path)
+        Assert ($def.Count -eq 1 -and $def[0].Flags -eq 194 -and $def[0].Mask -eq 2 -and -not $def[0].Provision) "Protect existing instance children for $path."
+        $rejected = $false
+        try { Assert-WelaServiceMigrationPlan @($svcDefs | Where-Object Key -ne $path) } catch { $rejected = $_.Exception.Message -match 'Incomplete' }
+        Assert $rejected "No migration without $path."
+    }
+    $instanceRules = @($rules | Where-Object { $_.id -match '^(42144fcb-|a36fab91-)' })
+    $instanceMap = @($map | Where-Object Id -in $instanceRules.id)
+    $instanceObjects = @($expanded | Where-Object Key -in $instanceKeys)
+    function Read-WelaIisSaclAces {
+        param($Target)
+        if ($Target.Key -eq $instanceKeys[2] -or $Target.Display -eq "$WelaServicesRoot\Example[1]\$layout") {
+            Ace 2 $flags
+        } else { throw [ComponentModel.Win32Exception]::new(2) }
+    }
+    foreach ($layout in 'Instances','Parameters\Instances') {
+        foreach ($flags in 192,194) {
+            $snapshot = @(Read-WelaSaclObjects $instanceObjects $policies)
+            $scored = @(Get-WelaSaclRuleResults $instanceRules $snapshot $policies $instanceMap)
+            $expected = if ($flags -eq 194) { 'Ready' } else { 'Missing' }
+            Assert ($scored.Count -eq 2 -and -not @($scored | Where-Object { $_.SaclStatus -ne $expected -or ($expected -eq 'Ready' -and $_.Verified -ne 1) }).Count) "Verify inherited SetValue for $layout and null\Instance with flags $flags."
+        }
+    }
+}
+
+& {
+    function Get-WelaServiceNames { 'Ordinary'; 'WdFilter'; 'WdNisSvc'; 'NewService' }
+    $dllRule = $rules | Where-Object id -like '7d12e91a-*'
+    $dllMap = $map | Where-Object Id -eq $dllRule.id
+    $objects = @(Get-WelaSaclObjects @($svcDefs | Where-Object ServiceLeaf -eq 'Parameters'))
+    function Read-WelaIisSaclAces {
+        param($Target)
+        if ($Target.Display -eq "$WelaServicesRoot\Ordinary\Parameters") { Ace 2 192 }
+        if ($Target.Display -eq "$WelaServicesRoot\WdFilter\Parameters") {
+            if ($blockRead) { throw [ComponentModel.Win32Exception]::new(5) }
+            if ($defenderFlags) { Ace 2 $defenderFlags }
+        }
+    }
+    $rows = @(Read-WelaSaclObjects $objects $policies)
+    $regular = @($rows | Where-Object Sacl -ne Missing)
+    $result = Get-WelaSaclRuleResults $dllRule $regular $policies $dllMap
+    Assert ($result.SaclStatus -eq 'Ready' -and $result.Verified -eq 1 -and $result.ProtectedScope -eq 2 -and $result.Unverified -eq 0) 'Defender scope exceptions neither supply nor prevent verified coverage.'
+    Assert ($result.SaclReason -match 'WdFilter' -and $result.SaclReason -match 'WdNisSvc') 'Both uncovered Defender keys are named in the rule report.'
+    $result = Get-WelaSaclRuleResults $dllRule @($regular | Where-Object Sacl -eq ProtectedScope) $policies $dllMap
+    Assert ($result.SaclStatus -eq 'ProtectedScope' -and $result.Verified -eq 0 -and -not (Test-WelaSaclRuleUsable $result $true)) 'Exceptions alone cannot supply coverage.'
+    $result = Get-WelaSaclRuleResults $dllRule $rows $policies $dllMap
+    Assert ($result.SaclStatus -eq 'Partial' -and $result.Unverified -eq 1 -and $result.SaclReason -match 'NewService' -and -not (Test-WelaSaclRuleUsable $result $true)) 'A new or missing ordinary service remains a gap.'
+    $wd = $objects | Where-Object Display -eq "$WelaServicesRoot\WdFilter\Parameters"
+    $blockRead = $true
+    Assert ((Read-WelaSaclObjects $wd $policies).Sacl -eq 'Unknown') 'Read errors are never classified as protected.'
+    $blockRead = $false
+    $defenderFlags = 192
+    Assert ((Read-WelaSaclObjects $wd $policies).Sacl -eq 'Present') 'Verified Defender entries are credited.'
+    $defenderFlags = 144
+    Assert ((Read-WelaSaclObjects $wd $policies).Sacl -eq 'Missing') 'Inherited failure-only coverage cannot be silently retired.'
+    $defenderFlags = 0
+    $wd.Key = $wd.Display
+    Assert ((Read-WelaSaclObjects $wd $policies).Sacl -eq 'Missing') 'The exception never applies to an individually configured target.'
+}
+
+& {
+    # Duplicate legacy entries can originate outside WELA. Ordinary runs must
+    # leave them untouched while an explicit removal must stop before writing.
+    function Read-WelaIisRawSacl { param($Target) $Target }
+    function ConvertTo-WelaIisAceRows {
+        param($Acl)
+        $oldMask = if ($Acl.Display -eq $WelaServicesRoot) { 0x10006 } else { 6 }
+        Ace $Acl.Mask $Acl.Flags
+        Ace $oldMask 194
+        Ace $oldMask 194
+    }
+    function Set-WelaServiceImage { throw 'Unexpected service write.' }
+    foreach ($key in $WelaServicesRoot,$WelaWinSockParameters) {
+        $root = $expanded | Where-Object Display -eq $key
+        $roots = @{ $key = $root }
+        $note = Complete-WelaServiceMigration $roots 6>&1 | Out-String
+        Assert ($note -match 'was preserved') "Ordinary configuration preserves duplicate entries on $key."
+        $rejected = $false
+        try { Complete-WelaServiceMigration $roots -Migrate } catch { $rejected = $_.Exception.Message -match 'Ambiguous duplicate' }
+        Assert $rejected "Explicit migration refuses ambiguous duplicates on $key."
+    }
+}
+
 $wsDefs = @($all | Where-Object { $_.Group -eq 'check' -and $_.Path.StartsWith($WelaWinSockParameters) })
 $wsRules = @($rules | Where-Object { $_.id -match '^(0ea81575-|e06345ae-)' })
 $wsMap = @($map | Where-Object { $_.Id -in $wsRules.id })
@@ -208,7 +295,8 @@ foreach ($script:catalogs in $false,$true) {
 # A missing optional service key is safe only on first inspection. Check that
 # access denials do not hide read errors or the loss of inherited coverage.
 & {
-    $protected = [pscustomobject]@{ Display = "$WelaServicesRoot\WdFilter\Parameters"; Mask = 2; Flags = 192 }
+    $protected = ($expanded | Where-Object Display -eq "$WelaServicesRoot\Example[1]\Parameters").PSObject.Copy()
+    $protected.Display = "$WelaServicesRoot\WdFilter\Parameters"
     function Get-WelaIisSaclChange {
         param($Target, [switch]$ExplicitScope)
         if ($initialError) { throw [ComponentModel.Win32Exception]::new($initialError) }
@@ -260,7 +348,7 @@ function Get-WelaServiceTrim {
 }
 $script:winError = 5
 $rejected = $false
-try { Set-WelaServiceAuditing $svcDefs -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Could not verify 2 service' }
+try { Set-WelaServiceAuditing $svcDefs -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Could not verify 4 service' }
 Assert ($rejected -and $script:retired -eq 0) 'An access denial on a wildcard target stops migration and reports failures.'
 $script:winError = 2
 $script:attempts = 0
@@ -270,7 +358,7 @@ $script:enumerations = 0
 function Get-WelaServiceNames { $script:enumerations++; throw [UnauthorizedAccessException]::new('fixture') }
 $script:attempts = 0
 $blocked = @(Get-WelaSaclObjects $svcDefs | Where-Object Status -eq Unknown)
-Assert ($blocked.Count -eq 2 -and $script:enumerations -eq 1) 'An enumeration error leaves both service templates Unknown.'
+Assert ($blocked.Count -eq 4 -and $script:enumerations -eq 1) 'An enumeration error leaves all service templates Unknown.'
 $rejected = $false
 try { Set-WelaServiceAuditing $svcDefs -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Cannot enumerate' }
 Assert ($rejected -and -not $script:attempts) 'No service writes after failed enumeration.'

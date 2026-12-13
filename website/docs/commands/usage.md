@@ -164,15 +164,24 @@ without auditing the whole `Control` tree. WELA also uses it on `Services`, whic
 services and values such as `ImagePath` and `Start` on each service key. Services' `Performance`
 and `Config` subkeys are left out because svchost opens them for writing all the time.
 
-WELA expands `*` only in the service name position of the registry templates
-`Services\*\Parameters` and `Services\*\NetworkProvider`. The read-only report also checks
-`Services\*\Instances`. In `SOFTWARE\Classes\*\ShellEx` the asterisk is a literal registry
-key. A service summary shows how many entries were added, already present, absent or failed.
-WELA names keys it cannot update. Windows may protect `WdFilter\Parameters` and
-`WdNisSvc\Parameters`. If WELA can verify that a denied write to either key leaves no
-inherited audit to lose, it reports the key as `protected` and continues. Review its actual
-coverage in `sacl-auditing`. Other service errors block migration and return a nonzero exit
-code. Rerun `configure-sacl` after installing a service so its new subkeys are covered.
+WELA expands `*` only at the service name in `Services\*\Parameters`, `Services\*\NetworkProvider`,
+`Services\*\Instances` and `Services\*\Parameters\Instances`. The last two templates cover driver
+altitude changes in both [minifilter layouts](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/creating-an-inf-file-for-a-minifilter-driver).
+WELA also audits `Services\null\Instance`. It installs inheritable `SetValue` auditing on existing
+instance roots and verifies those entries before retiring the old tree-wide audit. It never
+creates missing service keys. In `SOFTWARE\Classes\*\ShellEx` the asterisk is a literal key.
+
+Service summaries separate added, present, absent, protected and failed keys. Windows may deny
+writes to `WdFilter\Parameters` and `WdNisSvc\Parameters`. WELA reports a denied write as
+`protected` only after checking that migration cannot remove an inherited audit for that right.
+Other service errors block migration and return a nonzero exit code.
+
+Read-only inspection never tests a write. For the default `Services\*\Parameters` template,
+`ProtectedScope` lists those two known Defender paths separately when readable but missing
+the required entry and without an inherited audit to preserve. They contribute no verified
+coverage. The rule can be `Ready` for the remaining keys only if at least one is verified and
+none are missing or unreadable. Check `SaclReason` for the exceptions. Rerun `configure-sacl`
+after installing services so new subkeys are covered.
 
 WELA checks changes to `AutodialDLL` on `WinSock2\Parameters` separately from the WinSock
 protocol and namespace catalogs. The default audit covers the value on `Parameters`. It leaves
@@ -181,7 +190,8 @@ the high-volume catalog subtrees alone, so the catalog rule can still show `Miss
 ### Upgrading service auditing
 
 Older versions may have enabled auditing throughout `Services` and `WinSock2\Parameters`.
-An ordinary run, including `-Auto`, leaves these entries in place. The two `legacy_only`
+An ordinary run, including `-Auto`, warns and leaves these entries in place even if there
+are duplicates. Explicit migration stops if there are multiple identical matches. The two `legacy_only`
 entries in `registry` keep older clients working when they download the updated targets.
 Current versions skip them. Update the script and its configuration together.
 
