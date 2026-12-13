@@ -14,7 +14,13 @@ foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management
 if (-not (Get-Command Invoke-WelaIisAuditing -ErrorAction SilentlyContinue)) { throw 'Missing function Invoke-WelaIisAuditing' }
 
 $script:assertions = 0
-function Assert($Value, [string]$Message) { if (-not $Value) { throw "FAILED: $Message" }; $script:assertions++ }
+function Assert($Value, [string]$Message) {
+    if (-not $Value) {
+        [Console]::WriteLine(($script:out -join [Environment]::NewLine))
+        throw "FAILED: $Message"
+    }
+    $script:assertions++
+}
 
 $fs = $WelaIisFileSystemGuid
 $reg = $WelaIisRegistryGuid
@@ -82,7 +88,8 @@ function Set-WelaIisSaclImage {
     param($Target, $Image)
     Assert ($Target.NativeName -in @($autogen, $webadmin)) 'Only discovered targets are written.'
     $script:writes.Add("sacl:$($Target.NativeName):$($Target.Mask):$($Target.Flags)")
-    $script:acl[$Target.NativeName] = @(ConvertFrom-Json -InputObject $Image)
+    # Windows PowerShell 5.1 returns JSON arrays as one pipeline object.
+    $script:acl[$Target.NativeName] = @(foreach ($ace in (ConvertFrom-Json -InputObject $Image)) { $ace })
 }
 function Test-WelaIisLocalConfig { if ($script:sharedConfig) { throw 'Shared configuration' } }
 function Get-WelaIisConfigFingerprint {
