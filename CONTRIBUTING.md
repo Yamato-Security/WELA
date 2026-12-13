@@ -10,6 +10,6 @@ You retain ownership. The agreement allows Zachary Mathis and Shirofune Security
 
 ## Pull request checks
 
-CLA Assistant reports the signing status as `license/cla`. The separate `cla/required` check verifies the PR opener, commit authors and human co-authors against the [organization’s verified signer registry](https://github.com/Yamato-Security/yamato-security.github.io/blob/main/cla-signatures.json). A maintainer verifies and registers a new acceptance once. After registration, comment `/cla recheck` on an open PR to refresh that check.
+CLA Assistant comments on each pull request and reports the signing status as `license/cla`. The status passes once every commit author has signed. CLA Assistant matches commits to GitHub accounts by email address, so commit with an address that is linked to your GitHub account. If you signed after the comment was posted, use its recheck link.
 
-Repository admins can require the `cla/required` status from **GitHub Actions** in branch protection or a ruleset for `main`. Preserve any other required checks. The workflow publishes the status on the PR head commit.
+Repository admins can make `license/cla` a required status check for `main` in branch protection or a ruleset. The status does not show that an employer or other rights holder authorized a contribution, or that third-party material may be relicensed, so maintainers still review those before merging.
