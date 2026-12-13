@@ -70,6 +70,10 @@ Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0
 
 Incoming NTLM auditing (`AuditReceivingNTLMTraffic`) is set to `2` (**Enable auditing for all accounts**).
 
+WELA checks the outgoing NTLM setting again before writing. If it has changed, review
+Group Policy and run the command again. An outgoing NTLM read, write or verification
+failure returns exit code `1`. The `configure` command rejects `-WhatIf` before any changes.
+
 The [Microsoft NTLM auditing guidance](https://learn.microsoft.com/en-us/defender-for-identity/deploy/configure-windows-event-collection#configure-ntlm-auditing)
 describes the policy and event collection prerequisites. A registry read-back
 does not prove that events were generated, and GPO or MDM may overwrite a local

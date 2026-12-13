@@ -44,6 +44,8 @@ Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0
 
 受信NTLMトラフィックの監査（`AuditReceivingNTLMTraffic`）は`2`（**すべてのアカウントについて監査を有効にする**）に設定します。
 
+WELAは書き込み直前に送信NTLMの設定を再確認します。設定が変わっていた場合は、グループポリシーを確認してから再実行してください。送信NTLMの設定の読み取り、書き込み、検証に失敗した場合の終了コードは`1`です。`configure`は`-WhatIf`に対応していないため、このオプションを指定すると設定を変更する前に終了します。
+
 #### `configure` command examples
 Yamato Securityの推奨設定を適用する（設定変更時に確認プロンプトを表示）:
 ```

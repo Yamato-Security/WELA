@@ -5,7 +5,7 @@ $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../WELA.ps1'), [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-foreach ($functionName in @('Get-WelaOutgoingNtlmState', 'Set-WelaOutgoingNtlmAudit')) {
+foreach ($functionName in @('Get-WelaOutgoingNtlmState', 'Confirm-WelaOutgoingNtlmAudit', 'Set-WelaOutgoingNtlmAudit')) {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
     if (-not $definition) { throw "Missing function $functionName" }
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -25,6 +25,9 @@ function Reset-Policy($Value) {
     $script:readFails = $false
     $script:writeFails = $false
     $script:ignoreWrite = $false
+    $script:changeDuringPrompt = $false
+    $script:changeOnSecondRead = $false
+    $script:reads = 0
     $script:response = ''
     $script:out = New-Object System.Collections.Generic.List[string]
 }
@@ -32,6 +35,8 @@ function Write-Host { param([Parameter(Position = 0)]$Object, $ForegroundColor) 
 function Test-Path { param($LiteralPath, $ErrorAction) return $script:keyExists }
 function Get-ItemProperty {
     param($LiteralPath, $ErrorAction)
+    $script:reads++
+    if ($script:changeOnSecondRead -and $script:reads -eq 2) { $script:value = 2 }
     if ($script:readFails) { throw 'Access denied' }
     if ($null -eq $script:value) { return [pscustomobject]@{} }
     return [pscustomobject]@{ RestrictSendingNTLMTraffic = $script:value }
@@ -44,7 +49,20 @@ function Set-ItemProperty {
     $script:writes++
     if (-not $script:ignoreWrite) { $script:value = [int]$Value }
 }
-function Read-Host { param($Prompt) $script:prompts++; $script:lastPrompt = $Prompt; return $script:response }
+function Read-Host {
+    param($Prompt)
+    $script:prompts++
+    $script:lastPrompt = $Prompt
+    if ($script:changeDuringPrompt) { $script:value = 2 }
+    return $script:response
+}
+function Assert-Failure([scriptblock]$Call, $Pattern) {
+    try { & $Call } catch {
+        Assert-True ($_.Exception.Message -match $Pattern) "Unexpected error: $_"
+        return
+    }
+    throw "Expected a terminating error matching '$Pattern'."
+}
 
 # Not configured and Allow all become Audit all, with and without prompts.
 foreach ($initial in @($null, 0)) {
@@ -100,22 +118,33 @@ foreach ($odd in @(3, '1', 'Deny')) {
     Assert-True (Printed 'unrecognized value') 'The unrecognized value is reported'
 }
 
-# Read and write failures are reported without stopping configure.
+# A policy refresh must invalidate an earlier decision, even with -Auto.
+foreach ($initial in @($null,0)) {
+    Reset-Policy $initial
+    $script:changeDuringPrompt = $true
+    Assert-Failure { Set-WelaOutgoingNtlmAudit } 'policy changed'
+    Assert-Equal $script:writes 0 'Enter cannot overwrite a new deny policy'
+    Assert-Equal $script:value 2 'Deny is preserved after a concurrent refresh'
+    Reset-Policy $initial
+    $script:changeOnSecondRead = $true
+    Assert-Failure { Set-WelaOutgoingNtlmAudit -Auto } 'policy changed'
+    Assert-Equal $script:writes 0 'Auto rechecks policy before the write'
+    Assert-Equal $script:value 2 'Auto preserves a new deny policy'
+}
+
+# Errors reach the caller so automation cannot mistake a failed write for success.
 Reset-Policy 0
 $script:readFails = $true
-Set-WelaOutgoingNtlmAudit -Auto
+Assert-Failure { Set-WelaOutgoingNtlmAudit -Auto } 'Outgoing NTLM auditing: Access denied'
 Assert-Equal $script:writes 0 'An unreadable state is not changed'
-Assert-True (Printed '^\[ERROR\] Outgoing NTLM policy was not changed') 'An unreadable state is reported'
 
 Reset-Policy 0
 $script:writeFails = $true
-Set-WelaOutgoingNtlmAudit -Auto
-Assert-True (Printed '^\[ERROR\] Outgoing NTLM auditing: Access denied') 'A failed write is reported'
+Assert-Failure { Set-WelaOutgoingNtlmAudit -Auto } 'Outgoing NTLM auditing: Access denied'
 
 Reset-Policy 0
 $script:ignoreWrite = $true
-Set-WelaOutgoingNtlmAudit -Auto
-Assert-True (Printed '^\[ERROR\] Outgoing NTLM auditing: Read-back did not confirm') 'A write that does not read back is reported'
+Assert-Failure { Set-WelaOutgoingNtlmAudit -Auto } 'Outgoing NTLM auditing: Read-back did not confirm'
 
 # A missing MSV1_0 key is created before writing.
 Reset-Policy $null

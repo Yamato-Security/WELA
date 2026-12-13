@@ -7,7 +7,7 @@ $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../WELA.ps1'), [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-foreach ($functionName in @('Get-WelaOutgoingNtlmState', 'Set-WelaOutgoingNtlmAudit')) {
+foreach ($functionName in @('Get-WelaOutgoingNtlmState', 'Confirm-WelaOutgoingNtlmAudit', 'Set-WelaOutgoingNtlmAudit')) {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -22,6 +22,17 @@ function SetValue($Value) {
 }
 $original = Current
 try {
+    # Test the script entry point, not just the internal ShouldProcess helper.
+    # A future regression must never change a host outside this disposable job.
+    $engine = (Get-Process -Id $PID).Path
+    $wela = Join-Path $PSScriptRoot '../WELA.ps1'
+    $PSNativeCommandUseErrorActionPreference = $false
+    foreach ($options in @(@('-Auto','-WhatIf'), @('-WhatIf','-Auto'))) {
+        SetValue 0
+        $result = & $engine -NoProfile -NonInteractive -File $wela configure @options | Out-String
+        Assert ($LASTEXITCODE -eq 1 -and $result -match 'Unexpected arguments') 'Unsupported -WhatIf is rejected at the command boundary.'
+        Assert ((Current) -eq 0) 'An invalid invocation never changes policy.'
+    }
     foreach ($initial in @($null, 0)) {
         SetValue $initial
         Set-WelaOutgoingNtlmAudit -Auto

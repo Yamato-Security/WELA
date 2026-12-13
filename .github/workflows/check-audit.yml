@@ -46,16 +46,16 @@ jobs:
           $PSVersionTable.PSVersion
         shell: powershell
 
-      - name: Run congiure command(PowerShell 5.1)
+      - name: Check outgoing NTLM policy before and after configure (Windows PowerShell 5.1)
         run: |
+          $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
+          $prior = (Get-ItemProperty -LiteralPath $path).RestrictSendingNTLMTraffic
+          $expected = if ($null -eq $prior -or ($prior -is [int] -and $prior -eq 0)) { 1 } else { $prior }
           ./WELA.ps1 configure -Baseline YamatoSecurity -Auto
-        shell: powershell
-
-      - name: Check that configure audits outgoing NTLM instead of denying it(PowerShell 5.1)
-        run: |
-          $value = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0').RestrictSendingNTLMTraffic
-          if ($value -ne 1) { throw "RestrictSendingNTLMTraffic is '$value', expected 1 (Audit all)." }
-          "RestrictSendingNTLMTraffic = $value (Audit all)"
+          if (-not $?) { throw 'configure failed' }
+          $value = (Get-ItemProperty -LiteralPath $path).RestrictSendingNTLMTraffic
+          if (-not [object]::Equals($value, $expected)) { throw "RestrictSendingNTLMTraffic is '$value', expected '$expected'." }
+          "RestrictSendingNTLMTraffic changed from '$prior' to '$value'."
         shell: powershell
 
       - name: Run WELA.ps1 audit-settings(PowerShell 5.1)
