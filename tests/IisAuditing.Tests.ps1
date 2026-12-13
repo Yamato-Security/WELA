@@ -26,12 +26,16 @@ $fs = $WelaIisFileSystemGuid
 $reg = $WelaIisRegistryGuid
 $autogen = 'MACHINE\SOFTWARE\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys'
 $webadmin = 'C:\Windows\WinSxS\amd64_netfx4-aspnet_webadmin_default_aspx_b03f5f7f11d50a3a_4.0.15805.0_none_0\default.aspx'
+$profileSid = 'S-1-5-82-1111-2222-3333-4444-5555'
+$profileKey = "USERS\$profileSid\Software\Microsoft\ASP.NET"
 
 function Reset {
     $script:masks = @{ $fs = 2; $reg = 0 }
     $script:precedence = [pscustomobject]@{ State = 'NotConfigured'; Value = $null; Type = $null }
     # A failure-only Everyone entry does not satisfy the success requirement.
-    $script:acl = @{ $autogen = @([pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 9; Flags = 0x80 + 2; Ordinary = $true }); $webadmin = @() }
+    $script:acl = @{ $autogen = @([pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 9; Flags = 0x80 + 2; Ordinary = $true }); $webadmin = @(); $profileKey = @() }
+    $script:profiles = @()
+    $script:onRestore = $null
     $script:installed = $true
     $script:hasAppcmd = $true
     $script:appcmdCalls = 0
@@ -70,9 +74,12 @@ function Test-WelaIisWebService { $script:installed }
 function Get-WelaIisAppcmdPath { if ($script:hasAppcmd) { 'C:\Windows\System32\inetsrv\appcmd.exe' } }
 function Get-WelaIisAutoGenKeyPaths { 'SOFTWARE\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys' }
 function Get-WelaIisWebAdminFiles { $webadmin }
+function Get-WelaIisProfileAutoGenKeys { foreach ($entry in @($script:profiles)) { $entry } }
+function Test-WelaIisProfileLoaded { param([string]$NativeName) @($script:profiles | Where-Object { $_.Loaded -and $NativeName -like "USERS\$($_.Sid)\*" }).Count -gt 0 }
 function Read-WelaIisSaclAces {
     param($Target)
     if ($script:failRead) { throw 'A required privilege is not held by the client.' }
+    if ($Target.NativeName -like 'USERS\*' -and -not (Test-WelaIisProfileLoaded $Target.NativeName)) { throw 'The system cannot find the file specified.' }
     return @($script:acl[$Target.NativeName])
 }
 function Get-WelaIisSaclChange {
@@ -86,7 +93,7 @@ function Get-WelaIisSaclChange {
 }
 function Set-WelaIisSaclImage {
     param($Target, $Image)
-    Assert ($Target.NativeName -in @($autogen, $webadmin)) 'Only discovered targets are written.'
+    Assert ($Target.NativeName -in @($autogen, $webadmin, $profileKey)) 'Only discovered targets are written.'
     $script:writes.Add("sacl:$($Target.NativeName):$($Target.Mask):$($Target.Flags)")
     # Windows PowerShell 5.1 returns JSON arrays as one pipeline object.
     $script:acl[$Target.NativeName] = @(foreach ($ace in (ConvertFrom-Json -InputObject $Image)) { $ace })
@@ -162,6 +169,7 @@ function Invoke-WelaIisAppcmd {
     }
     if ($Arguments[0] -eq 'restore' -and $Arguments[1] -eq 'backup') {
         $script:writes.Add('restore')
+        if ($script:onRestore) { & $script:onRestore }
         if (-not $script:ignoreRestore) { $script:iis = ConvertFrom-Json -InputObject $script:nativeConfig[$Arguments[2]] }
         return 'Restored'
     }
@@ -543,6 +551,34 @@ Assert ($r.Errors -and $script:storage.Count -eq 1 -and (Printed 'Originals reta
 Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto)) 'Interrupted runs require interactive review.'
 Assert (-not (Restore-WelaIisBackup $r.BackupId) -and $script:writes -notcontains 'restore') 'An interrupted IIS write lacks a post-change fingerprint. Never blindly overwrite IIS.'
 Assert ((Restore-WelaIisBackup $r.BackupId -Control AuditPolicy,Sacl) -and $script:masks[$reg] -eq 0) 'Windows settings matching the preapproved plan can be recovered after an interruption.'
+
+# --- Application pool profiles ----------------------------------------------------------------
+# A pool with loadUserProfile=true keeps its keys in HKU\<SID>\Software\Microsoft\ASP.NET.
+$machineKeyRule = '8a02565f-8de3-49f1-a0cf-9e10a797632e'
+Reset
+$script:profiles = @([pscustomobject]@{ Sid = $profileSid; Account = 'IIS APPPOOL\Shop'; Loaded = $true })
+$a = Invoke-WelaIisAuditing -Action Audit
+$row = @($a.Plan.Sacl.Targets | Where-Object NativeName -CEQ $profileKey)
+Assert ($a.Errors -eq 0 -and $row.Count -eq 1 -and $row[0].Status -ceq 'ChangeRequired' -and $row[0].Display -ceq "HKU\$profileSid\Software\Microsoft\ASP.NET (IIS APPPOOL\Shop)") 'A loaded pool profile with ASP.NET keys is a target.'
+$r = Configure
+Assert ($r.Errors -eq 0 -and $script:writes -contains "sacl:${profileKey}:9:66" -and (Rule $r.Rules $machineKeyRule).State -ceq 'Ready') 'The profile key gets the same audit entry as AutoGenKeys.'
+# AppCmd restarts IIS, which unloads the pool profile.
+$script:onRestore = { $script:profiles[0].Loaded = $false }
+$before = $script:writes.Count
+Assert (Restore-WelaIisBackup $r.BackupId -Auto) "Restore succeeds when IIS unloads the profile: $($script:out -join ' ')"
+Assert ($script:writes[$before] -ceq "sacl:${profileKey}:9:66" -and $script:writes[$before + 1] -ceq 'restore' -and $script:writes[-1] -ceq 'remove precedence' -and $script:acl[$profileKey].Count -eq 0) 'The profile audit entry is restored before AppCmd restarts IIS, and precedence stays last.'
+$before = $script:writes.Count
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes.Count -eq $before -and (Printed 'is not loaded or no longer holds ASP.NET keys')) 'Restore does not guess the state of a profile that is not loaded.'
+$script:profiles[0].Loaded = $true
+Assert ((Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes.Count -eq $before) 'With the profile loaded again, a repeat Restore is a no-op.'
+
+Reset
+$script:profiles = @([pscustomobject]@{ Sid = $profileSid; Account = 'IIS APPPOOL\Shop'; Loaded = $false })
+$a = Invoke-WelaIisAuditing -Action Audit
+$row = @($a.Plan.Sacl.Targets | Where-Object NativeName -CEQ $profileKey)[0]
+Assert ($a.Errors -eq 1 -and $row.Status -ceq 'NotLoaded' -and $row.Diagnostic -match 'IIS APPPOOL\\Shop' -and (Printed '\[NOT LOADED\] HKU\\') -and (((Rule $a.Rules $machineKeyRule).Missing -join ' ') -match 'user profile not loaded')) 'A pool profile that is not loaded is reported and fails Audit.'
+$r = Configure
+Assert ($r.Errors -ge 1 -and (Row $r $row.Display).Status -ceq 'Blocked' -and $script:writes -notcontains "sacl:${profileKey}:9:66" -and $script:writes -contains "sacl:${autogen}:9:66") 'Configure blocks the unloaded profile and configures the other targets.'
 
 [Console]::WriteLine("PASS: $script:assertions IIS auditing assertions.")
 exit 0

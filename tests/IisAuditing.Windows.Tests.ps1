@@ -71,6 +71,27 @@ $null = Native 'dism.exe' @('/online', '/enable-feature', '/all', '/norestart', 
 Start-Service W3SVC
 # ASP.NET creates AutoGenKeys for an application pool identity when the pool first starts.
 try { $null = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/' -TimeoutSec 60 } catch { Write-Host "Warm-up request: $_" }
+# A pool that loads its user profile keeps its machine keys in that profile instead of AutoGenKeys.
+$profilePool = 'WelaProfilePool'
+$profileDir = Join-Path $env:SystemDrive 'inetpub\welaprofile'
+$null = New-Item -ItemType Directory -Force -Path $profileDir
+Set-Content -LiteralPath (Join-Path $profileDir 'key.aspx') -Encoding ASCII -Value '<%@ Page Language="C#" %><%= System.Web.Security.MachineKey.Protect(new byte[] { 1 }, "wela").Length %>'
+$null = Native $appcmd @('add', 'apppool', "/name:$profilePool", '/processModel.loadUserProfile:true', '/processModel.idleTimeout:00:00:00')
+$null = Native $appcmd @('add', 'app', '/site.name:Default Web Site', '/path:/welaprofile', "/physicalPath:$profileDir", "/applicationPool:$profilePool")
+$profileSid = ([Security.Principal.NTAccount]::new("IIS APPPOOL\$profilePool")).Translate([Security.Principal.SecurityIdentifier]).Value
+$profileTarget = "USERS\$profileSid\Software\Microsoft\ASP.NET"
+function ProfileLoaded { [Microsoft.Win32.Registry]::Users.GetSubKeyNames() -contains $profileSid }
+function StartProfilePool {
+    # The first request can fail while ASP.NET compiles the page.
+    $deadline = (Get-Date).AddSeconds(90)
+    do {
+        try { $null = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/welaprofile/key.aspx' -TimeoutSec 60 } catch { Start-Sleep -Seconds 3 }
+        $key = [Microsoft.Win32.Registry]::Users.OpenSubKey("$profileSid\Software\Microsoft\ASP.NET\4.0.30319.0")
+        if ($key) { $ready = $key.GetValueNames() -contains 'AutoGenKeyV4'; $key.Close(); if ($ready) { return } }
+    } while ((Get-Date) -lt $deadline)
+    throw "IIS did not load the profile of $profilePool with ASP.NET keys."
+}
+StartProfilePool
 function SiteDefaultFlags { ConvertTo-WelaIisFlagList ([xml](Native $appcmd @('list', 'config', '-section:system.applicationHost/sites', '/config:*', '/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('logExtFileFlags') }
 $originalHost = [IO.File]::ReadAllBytes($apphost)
 $originalMasks = @{ $fs = Get-WelaIisAuditPolicyMask -Guid $fs; $reg = Get-WelaIisAuditPolicyMask -Guid $reg }
@@ -87,6 +108,7 @@ foreach ($t in $targets) {
 Save 'original.json' @{ PreinstalledIis = $installed; PreinstallModuleScope = $preModule; Masks = $originalMasks; Precedence = $originalPrecedence; Targets = $targets; Descriptors = $originalSacl; Dacls = $originalDacl; Engine = $PSVersionTable.PSVersion.ToString(); Build = [Environment]::OSVersion.Version.ToString(); Commit = $env:GITHUB_SHA }
 Assert (@($targets | Where-Object Kind -eq 'FileSystem').Count -ge 1) 'The component store holds at least one aspnet_webadmin default.aspx.'
 $autogen = @($targets | Where-Object Kind -eq 'Registry')
+Assert (@($targets | Where-Object { $_.NativeName -eq $profileTarget -and $_.Loaded }).Count -eq 1) 'The loaded profile of a pool with loadUserProfile=true is a target.'
 # Exercise real .NET ACEs in memory without adding a conditional entry to a system object.
 $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
 $callback = [Security.AccessControl.CommonAce]::new([Security.AccessControl.AceFlags]0x40, [Security.AccessControl.AceQualifier]::SystemAudit, 1, $everyone, $true, $null)
@@ -152,9 +174,11 @@ try {
     $since = (Get-Date).AddSeconds(-5); $files = @($targets | Where-Object Kind -eq 'FileSystem' | ForEach-Object NativeName)
     foreach ($f in $files) { $null = [IO.File]::ReadAllBytes($f) }
     if ($autogen.Count) { $null = Native 'reg.exe' @('query', ($autogen[0].Display)) }
+    $null = Native 'reg.exe' @('query', "HKU\$profileSid\Software\Microsoft\ASP.NET\4.0.30319.0")
     $null = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/' -ErrorAction SilentlyContinue
     try { $null = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/wela~1.htm?probe=1' } catch {}
     $key = if ($autogen.Count) { '\REGISTRY\' + $autogen[0].NativeName }
+    $profileValues = "\REGISTRY\USER\$profileSid\Software\Microsoft\ASP.NET\4.0.30319.0"
     # The Security log can lag behind the access; poll instead of sleeping once.
     $deadline = (Get-Date).AddSeconds(60)
     do {
@@ -162,12 +186,15 @@ try {
         # @() keeps one event countable: Windows PowerShell 5.1 has no .Count on a single [pscustomobject].
         $fileEvents = @(Events 4663 $since { $files -icontains $_.ObjectName -and $_.AccessList -match '%%4416' })
         $keyEvents = @(if ($key) { Events 4663 $since { $_.ObjectName -ieq $key -and $_.AccessList -match '%%4432|%%4435' } })
-    } while ((Get-Date) -lt $deadline -and (-not $fileEvents.Count -or ($key -and -not $keyEvents.Count)))
-    if (-not $fileEvents.Count -or ($key -and -not $keyEvents.Count)) {
+        # Windows records the path with the case of the key names in the hive.
+        $profileEvents = @(Events 4663 $since { $_.ObjectName -ieq $profileValues -and $_.AccessList -match '%%4432|%%4435' })
+    } while ((Get-Date) -lt $deadline -and (-not $fileEvents.Count -or ($key -and -not $keyEvents.Count) -or -not $profileEvents.Count))
+    if (-not $fileEvents.Count -or ($key -and -not $keyEvents.Count) -or -not $profileEvents.Count) {
         Save 'event-diagnostics-miss.json' @{ AnyObjectAccess = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656, 4663; StartTime = $since } -MaxEvents 20 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message.Substring(0, [Math]::Min(600, $_.Message.Length)) }); Sacl = @($targets | ForEach-Object { [pscustomobject]@{ Path = $_.Display; Aces = @(Read-WelaIisSaclAces $_) } }); Auditpol = (Native 'auditpol.exe' @('/get', "/subcategory:{$fs},{$reg}", '/r')) }
     }
     Assert ($fileEvents.Count -ge 1) 'Reading default.aspx produced Security 4663 with ReadData.'
     if ($key) { Assert ($keyEvents.Count -ge 1) 'Querying AutoGenKeys produced Security 4663 with Query/Enumerate.' }
+    Assert ($profileEvents.Count -ge 1) 'Querying the keys in the pool profile produced Security 4663 with Query/Enumerate.'
     $siteId = ([xml](Native $appcmd @('list', 'site', 'Default Web Site', '/xml'))).SelectSingleNode('//SITE').GetAttribute('SITE.ID')
     $directory = [Environment]::ExpandEnvironmentVariables(([xml](Native $appcmd @('list', 'config', '-section:system.applicationHost/sites', '/config:*', '/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('directory'))
     $logDir = Join-Path $directory "W3SVC$siteId"; $lines = @(); $deadline = (Get-Date).AddSeconds(60)
@@ -181,7 +208,23 @@ try {
     $header = @($lines | Where-Object { $_ -like '#Fields:*' })[-1]
     foreach ($field in @('date', 'time', 'c-ip', 'cs-method', 'cs-uri-stem', 'cs-uri-query', 'cs-username', 'cs(User-Agent)', 'sc-status', 'sc-substatus', 'sc-win32-status', 'time-taken')) { Assert ((($header -split ' ') | Select-Object -Skip 1) -contains $field) "W3C header has $field." }
     Assert (@($lines | Where-Object { $_ -match '/wela~1\.htm probe=1 (\S+ )*404 ' }).Count -ge 1) 'The short-name request is logged with its query and 404.'
-    Save 'evidence.json' @{ FileEvents = $fileEvents; KeyEvents = $(if ($autogen.Count) { $keyEvents }); LogHeader = $header; LogLines = @($lines | Where-Object { $_ -match 'wela~1' }); AutoGenKeys = $autogen.Count }
+    Save 'evidence.json' @{ FileEvents = $fileEvents; KeyEvents = $(if ($autogen.Count) { $keyEvents }); ProfileEvents = $profileEvents;LogHeader = $header; LogLines = @($lines | Where-Object { $_ -match 'wela~1' }); AutoGenKeys = $autogen.Count }
+
+    # A pool profile that is not loaded is reported, and a restore that needs it changes nothing.
+    $null = Native $appcmd @('stop', 'apppool', "/apppool.name:$profilePool")
+    $deadline = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $deadline -and (ProfileLoaded)) { Start-Sleep -Seconds 3 }
+    if (-not (ProfileLoaded)) {
+        $row = @((Get-WelaIisSaclPlan).Targets | Where-Object NativeName -eq $profileTarget)
+        Assert ($row.Count -eq 1 -and $row[0].Status -eq 'NotLoaded') "A pool profile that is not loaded is reported: $(@($row | ForEach-Object Status) -join ',')"
+        $unloadedAudit = Public 'audit-unloaded' @()
+        Assert ($unloadedAudit.ExitCode -eq 1 -and $unloadedAudit.Output -match '\[NOT LOADED\]') "Audit fails while a pool profile cannot be read: $($unloadedAudit.Output)"
+        $unloadedRestore = Public 'restore-unloaded' @('-IisAuditAction', 'Restore', '-IisAuditBackup', $id, '-IisAuditControl', 'Sacl', '-Auto')
+        Assert ($unloadedRestore.ExitCode -eq 1 -and $unloadedRestore.Output -match 'is not loaded' -and $unloadedRestore.Output -match 'Nothing was changed') "Restore changes nothing while the pool profile is not loaded: $($unloadedRestore.Output)"
+        Assert (-not (ProfileLoaded)) 'WELA did not load the pool profile.'
+    } else { Write-Host "SKIP: the profile of $profilePool stayed loaded after the pool stopped." }
+    $null = Native $appcmd @('start', 'apppool', "/apppool.name:$profilePool")
+    StartProfilePool
 
     # Verify the public rollback command rather than relying on fixture cleanup.
     $restoreArgs = @('-IisAuditAction', 'Restore', '-IisAuditBackup', $id, '-Auto')
@@ -209,6 +252,8 @@ try {
     Assert ($restore.ExitCode -eq 0 -and $restore.Output -match 'Verified the selected settings' -and $restore.Output -match 'stops IIS') "Restore succeeds: $($restore.Output)"
     Assert ((Get-FileHash -LiteralPath $apphost).Hash -eq $fixtureHash) 'AppCmd restored the exact pre-Configure applicationHost.config bytes.'
     Assert ((Get-WelaIisAuditPolicyMask $fs) -eq 2 -and (Get-WelaIisAuditPolicyMask $reg) -eq 0 -and (Get-WelaIisPrecedence).State -eq $beforePrecedence.State) 'Original masks and policy precedence restored.'
+    # AppCmd restarted IIS, which unloaded the pool profile. Checking its entry needs it loaded.
+    StartProfilePool
     $restoredAgain = Public 'restore-repeat' $restoreArgs
     Assert ($restoredAgain.ExitCode -eq 0 -and $restoredAgain.Output -match 'Nothing to restore' -and $restoredAgain.Output -notmatch 'stops IIS') "Repeat restore skips AppCmd: $($restoredAgain.Output)"
     Save 'rollback.json' @{ Precedence = $beforePrecedence.State; ApplicationHostRestored = ((Get-FileHash -LiteralPath $apphost).Hash -eq $fixtureHash); Service = [string](Get-Service W3SVC).Status; Targets = $targets.Count; Masks = @((Get-WelaIisAuditPolicyMask $fs), (Get-WelaIisAuditPolicyMask $reg)) }
@@ -241,8 +286,10 @@ try {
         else { Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name SCENoApplyLegacyAuditPolicy -Value $originalPrecedence.Value -Type DWord }
     } catch { $cleanupErrors += "precedence: $_" }
     foreach ($t in $targets) {
+        # The restore assertions already checked the pool profile entry while it was loaded.
+        if ($t.NativeName -like 'USERS\*' -and -not (Test-WelaIisProfileLoaded $t.NativeName)) { continue }
         try {
-            $original = [Security.AccessControl.RawSecurityDescriptor]::new([Convert]::FromBase64String($originalSacl[$t.NativeName]), 0)
+            $original =[Security.AccessControl.RawSecurityDescriptor]::new([Convert]::FromBase64String($originalSacl[$t.NativeName]), 0)
             $bytes = $null
             if ($original.SystemAcl) { $bytes = New-Object byte[] $original.SystemAcl.BinaryLength; $original.SystemAcl.GetBinaryForm($bytes, 0) }
             [WELA.IisNative]::WriteSacl($t.NativeName, $t.NativeType, $bytes)

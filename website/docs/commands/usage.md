@@ -82,7 +82,7 @@ Kumade's log checks for the **IIS access bypass (CVE-2026-105519)**. The rule se
 | Rules | Reads | Needs |
 | --- | --- | --- |
 | Hayabusa: *IIS Worker Reading ASP.NET Web Administration Page From WinSxS* (SigmaHQ #6747) | Security 4663 | File System success auditing and a ReadData audit entry (SACL) on the WinSxS `aspnet_webadmin` `default.aspx` files |
-| Hayabusa: *ASP.NET Auto-Generated Machine Key Registry Access* (SigmaHQ #6750) | Security 4663 | Registry success auditing and a Query Value/Enumerate Subkeys audit entry on the ASP.NET `AutoGenKeys` keys |
+| Hayabusa: *ASP.NET Auto-Generated Machine Key Registry Access* (SigmaHQ #6750) | Security 4663 | Registry success auditing and a Query Value/Enumerate Subkeys audit entry on the ASP.NET `AutoGenKeys` keys, and on the ASP.NET key in the profile of each application pool that loads its user profile |
 | Kumade `sigma-scan` NemesIIS rules | IIS W3C logs | `date`, `time`, `cs-uri-stem`, `cs-uri-query`, `sc-status`, `time-taken` and `cs(User-Agent)`. Status and duration help prioritize requests. Confirm execution using independent evidence. |
 | Kumade `sigma-scan` IIS2Bleed rules and correlation | IIS W3C logs | `date`, `time`, `c-ip`, `cs-uri-stem`, `sc-status`, `sc-substatus`, `sc-win32-status`, and every request logged (the correlation pairs a 404 with a later 206 from the same client) |
 | Kumade `sigma-scan` CVE-2026-105519 rules and correlation | IIS W3C logs | `date`, `time`, `c-ip`, `cs-uri-stem`, `cs-uri-query`, `sc-status` and `cs-username`. The query helps exclude other exploit indicators. A dash in the username column means IIS recorded no username. The application may still have authenticated the client. |
@@ -112,6 +112,15 @@ arguments before checking the host. Use `Audit` to preview the settings. WELA do
   WELA never creates missing keys or files.
   `AutoGenKeys` appears only after ASP.NET has started an application pool, so run the command
   again after the first ASP.NET application has run.
+
+  An application pool with `loadUserProfile=true` (the IIS default is `false`) keeps its keys in
+  its own profile, under `HKU\<pool SID>\Software\Microsoft\ASP.NET\<version>`, and leaves its
+  `AutoGenKeys` entry empty. Custom pool accounts with a loaded profile do the same. WELA adds the
+  same audit entry to `Software\Microsoft\ASP.NET` in each loaded profile that holds ASP.NET keys.
+  IIS loads a pool's profile only while the pool runs. WELA never loads a profile itself, because
+  IIS could then fail to load it when the pool starts. If an application pool profile is not
+  loaded, WELA reports it as `[NOT LOADED]`. Request a page from that pool and run the command
+  again. An entry that WELA added stays in the profile after IIS unloads it.
 - `W3cLogging`: through `appcmd.exe`, adds the missing fields to the site defaults (or to the
   central W3C log in central W3C mode) and to any site with its own log settings, keeps logging in
   W3C format and writes it to a file. It also sets `dontLog=false` and `selectiveLogging=LogAll` on
@@ -163,7 +172,11 @@ To restore **only Windows auditing** without stopping IIS, use the following com
 ```
 
 WELA compares the selected settings with their original and post-change values before writing.
-It skips settings already restored and refuses conflicting changes. If another administrator or
+It skips settings already restored and refuses conflicting changes. An audit entry in an
+application pool profile can be checked and restored only while IIS has that profile loaded.
+WELA restores those entries before the IIS configuration, because AppCmd restarts IIS and the
+pool profiles unload. If a profile is not loaded, request a page from its pool and run the
+restore again. If another administrator or
 Group Policy changed a setting, review it before proceeding. You can select unaffected groups
 separately. After restoring IIS, check service health and test the sites. Run `Audit` again to see
 which logging prerequisites are now missing.
@@ -207,6 +220,7 @@ WELA reports the following conditions as `[BLOCKED]` and leaves them for an admi
   If an application disables it, check that application's `system.webServer/modules` settings.
 - Central **binary** logging, which writes no W3C text logs. Changing `centralLogFileMode` changes
   where every site logs, so do it deliberately.
+- An application pool keeps its machine keys in its user profile, and that profile is not loaded.
 
 WELA checks server, site and application settings. Review any [URL-specific logging overrides](https://learn.microsoft.com/en-us/iis/configuration/system.webserver/httplogging/) separately.
 WELA rechecks each affected setting before and after writing it and verifies the selected groups
@@ -232,6 +246,9 @@ Server 2022 and 2025 runners under Windows PowerShell 5.1 and PowerShell 7. That
 with ASP.NET 4.x, removes the prerequisites, runs `Audit` and `Configure` twice, collects the
 Security 4663 events from reading a WinSxS `default.aspx` and querying `AutoGenKeys` and the W3C log
 line for a short-name request, and exercises the public restore command before fixture cleanup.
+It also runs an application pool with `loadUserProfile=true`, checks the audit entry on the keys in
+its profile and the 4663 event from querying them, and stops the pool to check how WELA reports
+and restores a profile that is not loaded.
 
 #### `iis-auditing` command examples
 Check what is missing:
