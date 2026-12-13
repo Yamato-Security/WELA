@@ -73,6 +73,12 @@ $automatic = Backup-ID $run
 Assert ($run -match 'Configure completed') 'All writes verified.'
 $after = Capture-Settings
 Assert ($after['Value|SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames|*'] -ceq 'String:*') 'Literal module wildcard was configured.'
+$view = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry32')
+try {
+    $key = $view.OpenSubKey('SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames')
+    try { Assert ($key.GetValue('*') -ceq '*') 'The 32-bit view uses the same policy.' }
+    finally { if ($key) { $key.Dispose() } }
+} finally { $view.Dispose() }
 Assert ((Run-Config $other @('-Auto')) -match 'No changes selected or needed') 'Second configuration is idempotent across engines.'
 $automaticPlan = Read-WelaProtectedBackupFile $automatic before -Baseline
 $receipt = Read-WelaProtectedBackupFile $automatic after -Baseline

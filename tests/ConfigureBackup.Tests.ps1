@@ -21,13 +21,14 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
     function Test-Path { $roles.DC }
     function Get-WelaBaselineCA { $roles.CA }
     $member = @(Get-WelaBaselineTargets $WelaConfigControls 6>$null)
-    Assert ($member.Count -eq 71) '25 log sizes, three enabled flags, nine registry settings and 34 audit subcategories.'
-    Assert (@($member | Where-Object Name -eq '*').Count -eq 2) 'Both registry views include literal module-name wildcards.'
+    Assert ($member.Count -eq 68) '25 log sizes, three enabled flags, six registry settings and 34 audit subcategories.'
+    Assert (@($member | Where-Object Name -eq '*').Count -eq 1) 'Use one entry for the module wildcard shared by both registry views.'
+    Assert (-not ($member.Key -match 'Wow6432Node')) 'No duplicate writes to shared PowerShell policies.'
     Assert (-not ($member.Name -contains 'AuditNTLMInDomain' -or $member.Name -contains '15 Field Engineering')) 'No domain settings on a member.'
     $roles.DC = $true
     $roles.CA = 'SYSTEM\CurrentControlSet\Services\CertSvc\Configuration\Test'
     $all = @(Get-WelaBaselineTargets $WelaConfigControls 6>$null)
-    Assert ($all.Count -eq 74 -and ($all.Key | Sort-Object -Unique).Count -eq 74) 'CA and domain targets have unique IDs.'
+    Assert ($all.Count -eq 71 -and ($all.Key | Sort-Object -Unique).Count -eq 71) 'CA and domain targets have unique IDs.'
     Assert ($all.Name -contains 'AuditNTLMInDomain' -and $all.Name -contains '15 Field Engineering' -and $all.Name -contains 'AuditFilter') 'Role-specific policy, LDAP and AD CS included.'
     foreach ($t in $all) { Assert-WelaBaselineValue $t $t.Desired }
     $sizes = @($all | Where-Object Kind -eq Size)

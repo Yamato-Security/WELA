@@ -24,12 +24,6 @@ $AuditpolTxtPath    = Join-Path $ScriptRoot "auditpol.txt"
 $SaclTargetsPath    = Join-Path $ScriptRoot "config/audit_sacl_targets.json"
 $SaclRulesPath      = Join-Path $ScriptRoot "config/audit_sacl_rules.csv"
 
-# 64bit の PowerShell と GPO が読むのは Wow6432Node の無いパス。32bit 用に両方を扱う。
-$PowerShellPolicyRoots = @(
-    "HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell",
-    "HKLM:\SOFTWARE\Wow6432Node\Policies\Microsoft\Windows\PowerShell"
-)
-
 class WELA {
     static [array] $Levels = @('critical', 'high', 'medium', 'low', 'informational')
     [string] $Category
@@ -1498,12 +1492,12 @@ function Get-WelaBaselineTargets {
     param([string[]]$Control)
     if ($Control -contains 'EventLogs') { Get-WelaBaselineLogTargets }
     if ($Control -contains 'Registry') {
-        foreach ($psRoot in $script:PowerShellPolicyRoots) {
-            $root = $psRoot.Substring(6) # HKLM:\
-            New-WelaBaselineRegistryTarget "$root\ModuleLogging" EnableModuleLogging 'DWord:1'
-            New-WelaBaselineRegistryTarget "$root\ScriptBlockLogging" EnableScriptBlockLogging 'DWord:1'
-            New-WelaBaselineRegistryTarget "$root\ModuleLogging\ModuleNames" '*' 'String:*'
-        }
+        # HKLM\SOFTWARE\Policies is shared by the 32- and 64-bit registry
+        # views. A second write via Wow6432Node would conflict with our first.
+        $root = 'SOFTWARE\Policies\Microsoft\Windows\PowerShell'
+        New-WelaBaselineRegistryTarget "$root\ModuleLogging" EnableModuleLogging 'DWord:1'
+        New-WelaBaselineRegistryTarget "$root\ScriptBlockLogging" EnableScriptBlockLogging 'DWord:1'
+        New-WelaBaselineRegistryTarget "$root\ModuleLogging\ModuleNames" '*' 'String:*'
         New-WelaBaselineRegistryTarget 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' ProcessCreationIncludeCmdLine_Enabled 'DWord:1'
         $ntlm = 'SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
         New-WelaBaselineRegistryTarget $ntlm RestrictSendingNTLMTraffic 'DWord:2'
