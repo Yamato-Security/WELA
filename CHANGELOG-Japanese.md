@@ -1,10 +1,15 @@
 # CHANGELOG
 
-## 3.0.0 [2026/12/13] - IIS Armageddon リリース
+## 3.1.0 [2026/xx/xx] - IIS Armageddon リリース
 
 **改善:**
 
 - `configure`に変更前の自動バックアップと、`-Action Backup`による手動バックアップ、`-Action ListBackups`による一覧表示、`-Action Restore -Backup <ID>`による復元機能を追加した。元の端末でイベントログ、レジストリ、監査ポリシー、AD CSの設定をまとめて復元するか、対象を選んで復元できる。 (#520) (@YamatoSecurity)
+
+## 3.0.0 [2026/12/13] - IIS Armageddon リリース
+
+**改善:**
+
 - 読み取り専用の`audit-iis`、`audit-sacl`と設定変更用の`configure-iis`、`configure-sacl`を分離した。両方の設定コマンドで、変更前の自動バックアップ、`-Action ListBackups`での一覧表示、`-Action Restore -Backup <ID>`での復元に対応した。 (#519) (@YamatoSecurity)
 - `audit-sacl`を追加し、実際の監査エントリと成功監査の状態を対象別・ルール別に確認できるようにした。`audit-settings`の利用可能なルール数にも反映した。既存のキーのみを監査する対象をさらに57個追加し、ScreenConnectの監査権限も修正した。イベント量が多い31個の対象は`configure-sacl -IncludeNoisy`で追加できる。ユーザー別の`User Shell Folders`も任意に変更した。 (#516) (@YamatoSecurity)
 - IISサーバーでNemesIIS (CVE-2026-142748)とIIS2Bleed (CVE-2026-145705)の検知に必要なログ設定を確認する`audit-iis`と、設定を変更する`configure-iis`を追加した。HayabusaのSecurity 4663ルール向けにファイルシステムとレジストリの成功監査、およびASP.NETの`AutoGenKeys`キーとWinSxSの`aspnet_webadmin`の`default.aspx`ファイルへの対象を絞った監査SACLを設定し、Kumadeの`sigma-scan`ルールが読むIIS W3Cログのフィールドとリクエストの記録を設定する。不足している設定だけを追加し、HTTPログの役割サービスがない場合とセントラルバイナリログの場合は変更せずに報告する。設定変更前にローカルバックアップを作成して検証する。`-Action ListBackups`でIDを確認し、`-Action Restore -Backup <ID>`で対象の設定を復元できる。 (#513) (@YamatoSecurity)

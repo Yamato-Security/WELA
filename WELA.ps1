@@ -12,7 +12,7 @@
     [switch]$MigrateServiceAuditing
 )
 
-$WELAVersion     = "3.0.0"
+$WELAVersion     = "3.1.0"
 $WELAReleaseName = "IIS Armageddon Release"
 
 # 実行時のカレントディレクトリに依存しないよう、すべてスクリプトの場所を基準にする

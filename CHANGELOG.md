@@ -1,10 +1,15 @@
 # CHANGELOG
 
-## 3.0.0 [2026/12/13] - IIS Armageddon Release
+## 3.1.0 [2026/xx/xx] - IIS Armageddon Release
 
 **Improvements:**
 
 - Added automatic backups to `configure` and support for `-Action Backup`, `-Action ListBackups` and `-Action Restore -Backup <ID>`. Restore all or selected event log, registry, audit policy and AD CS settings on the original computer. (#520) (@YamatoSecurity)
+
+## 3.0.0 [2026/12/13] - IIS Armageddon Release
+
+**Improvements:**
+
 - Separated read-only `audit-iis` and `audit-sacl` from `configure-iis` and `configure-sacl`. Both configuration commands back up changes automatically and support `-Action ListBackups` and `-Action Restore -Backup <ID>`. (#519) (@YamatoSecurity)
 - Added read-only `audit-sacl` with per-target and per-rule CSV reports. `audit-settings` now checks actual object auditing before counting coverage. Added another 57 existing-only registry targets and corrected the ScreenConnect access mask. Use `configure-sacl -IncludeNoisy` for 31 optional high-volume targets, including per-user `User Shell Folders`, which is now opt-in. (#516) (@YamatoSecurity)
 - Added `audit-iis` to check and `configure-iis` to set up the logging that the NemesIIS (CVE-2026-142748) and IIS2Bleed (CVE-2026-145705) detections need on an IIS server: File System and Registry success auditing plus targeted audit SACLs on the ASP.NET `AutoGenKeys` keys and WinSxS `aspnet_webadmin` `default.aspx` files for the Hayabusa Security 4663 rules, and the IIS W3C log fields and request logging that Kumade's `sigma-scan` rules read. WELA reports a missing HTTP Logging role service or central binary logging and leaves those choices to the administrator. Before changing settings, WELA verifies a local backup. Use `-Action ListBackups` to find the backup ID and `-Action Restore -Backup <ID>` to restore the selected settings. (#513) (@YamatoSecurity)
