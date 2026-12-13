@@ -116,4 +116,103 @@ $objects = @('absent','blocked','present' | ForEach-Object {
 $rows = @(Read-WelaSaclObjects $objects $policies)
 Assert ($rows[0].Sacl -eq 'Absent' -and $rows[1].Sacl -eq 'Unknown') 'File-not-found and access-denied are distinct without parsing localized errors.'
 Assert ($rows[2].Sacl -eq 'Present' -and $rows[2].SuccessMask -eq 2 -and $rows[2].FailureMask -eq 0) 'A success-only entry covers 4657.'
+
+# Service templates, upgrade policy and rule reporting without registry access.
+$svcDefs = @($standard | Where-Object Service)
+Assert-WelaServiceMigrationPlan $svcDefs
+$partialPlan = @($svcDefs | Where-Object ServiceLeaf -ne 'NetworkProvider')
+$rejected = $false
+try { Assert-WelaServiceMigrationPlan $partialPlan } catch { $rejected = $_.Exception.Message -match 'Incomplete' }
+Assert $rejected 'Migration refuses a partial catalog before replacing entries.'
+$rootDef = $svcDefs | Where-Object Path -eq $WelaServicesRoot
+Assert (@($rootDef).Count -eq 1 -and $rootDef.Flags -eq 198) 'Current WELA ignores the broad service entry for legacy clients.'
+Assert (-not @($svcDefs | Where-Object Provision).Count) 'No new service key is provisioned.'
+$legacyAces = @(
+    (Ace 6 194), (Ace 6 210), (Ace 6 194 'S-1-5-18'), (Ace 6 194 'S-1-1-0' $false),
+    (Ace 6 66), (Ace 6 198), (Ace 0x10006 194), (Ace 6 202), (Ace 7 194)
+)
+Assert ((@(Get-WelaLegacyServiceIndex $legacyAces 6) -join ',') -eq '0') 'Only the exact old explicit WinSock entry is eligible.'
+Assert ((@(Get-WelaLegacyServiceIndex $legacyAces 0x10006) -join ',') -eq '6') 'Only the exact old explicit Services entry is eligible.'
+Assert (-not (Test-WelaExplicitServiceEntry $legacyAces $rootDef)) 'Broader or inherited coverage cannot stand in for a replacement.'
+Assert (Test-WelaExplicitServiceEntry @((Ace 0x10006 70),(Ace 0x10006 134)) $rootDef) 'Separate explicit entries with the right scope cover both outcomes.'
+$classes = @($standard | Where-Object { $_.Path.Contains('\Classes\*\ShellEx\') })
+$classObjects = @(Get-WelaSaclObjects $classes)
+$views = if ([Environment]::Is64BitOperatingSystem) { 4 } else { 2 }
+Assert ($classObjects.Count -eq $views -and -not @($classObjects | Where-Object { $_.Status -or -not $_.NativeName.Contains('\Classes\*\') }).Count) 'ShellEx entries address the literal star in the native view and Wow6432Node.'
+$script:enumerations = 0
+function Get-WelaServiceNames {
+    $script:enumerations++
+    'WinSock2'
+    'Example[1]'
+}
+$expanded = @(Get-WelaSaclObjects $svcDefs)
+Assert ($script:enumerations -eq 1 -and @($expanded | Where-Object { $_.Display.Contains('\Example[1]\') }).Count -eq 2) 'Expand only the service component once, keeping service names literal.'
+$wsDefs = @($all | Where-Object { $_.Group -eq 'check' -and $_.Path.StartsWith($WelaWinSockParameters) })
+$wsRules = @($rules | Where-Object { $_.id -match '^(0ea81575-|e06345ae-)' })
+$wsMap = @($map | Where-Object { $_.Id -in $wsRules.id })
+function Read-WelaIisSaclAces {
+    param($Target)
+    if ($Target.Display -eq $WelaWinSockParameters) { Ace 2 192 }
+    elseif ($script:catalogs) { Ace 2 210 }
+}
+foreach ($script:catalogs in $false,$true) {
+    $wsRows = @(Read-WelaSaclObjects (Get-WelaSaclObjects $wsDefs) $policies)
+    $wsResult = @(Get-WelaSaclRuleResults $wsRules $wsRows $policies $wsMap)
+    $expected = if ($script:catalogs) { 'Ready' } else { 'Missing' }
+    Assert (($wsResult | Where-Object Id -like '0ea8157*').SaclStatus -eq 'Ready') 'AutodialDLL needs a direct write on Parameters.'
+    Assert (($wsResult | Where-Object Id -like 'e06345a*').SaclStatus -eq $expected) 'WinSock catalog descendants are checked separately.'
+}
+
+# Any enumeration or replacement failure blocks legacy removal. Only genuine
+# missing optional keys are allowed to pass as absent.
+$script:attempts = 0
+$script:retired = 0
+function Set-WelaServiceEntry {
+    param($Target)
+    $script:attempts++
+    if ($Target.Display.Contains('\Example[1]\')) { throw [ComponentModel.Win32Exception]::new($script:winError) }
+    'Present'
+}
+function Get-WelaServiceTrim {
+    param($Target)
+    $script:retired++
+    [pscustomobject]@{ Target = $Target; Mask = 6 }
+}
+$script:winError = 5
+$rejected = $false
+try { Set-WelaServiceAuditing $svcDefs -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Could not verify 2 service' }
+Assert ($rejected -and $script:retired -eq 0) 'An access denial on a wildcard target stops migration and reports failures.'
+$script:winError = 2
+$script:attempts = 0
+Set-WelaServiceAuditing $svcDefs 6>$null
+Assert ($script:retired -eq 2 -and $script:attempts -eq $expanded.Count) 'Absent optional service keys do not prevent inspection of both legacy entries.'
+function Get-WelaServiceNames { throw [UnauthorizedAccessException]::new('fixture') }
+$script:attempts = 0
+$blocked = @(Get-WelaSaclObjects $svcDefs | Where-Object Status -eq Unknown)
+Assert ($blocked.Count -eq 2) 'An enumeration error leaves both service templates Unknown.'
+$rejected = $false
+try { Set-WelaServiceAuditing $svcDefs -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Cannot enumerate' }
+Assert ($rejected -and -not $script:attempts) 'No service writes after failed enumeration.'
+
+# Simulate a failed read-back of the second removal after the first succeeded.
+$mockRoots = @{}
+foreach ($obj in $expanded) {
+    if ($obj.Display -in $WelaServicesRoot,$WelaWinSockParameters) { $mockRoots[$obj.Display] = $obj }
+}
+$script:writes = @()
+$script:restored = @()
+function Set-WelaServiceImage { param($Target, $Change) $script:writes += $Target.Display }
+function Set-WelaServiceEntry { param($Target) $script:restored += "$($Target.Display)|$($Target.Flags)|$($Target.Mask)" }
+function Get-WelaServiceTrim {
+    param($Target)
+    $mask = if ($Target.Display -eq $WelaServicesRoot) { 0x10006 } else { 6 }
+    [pscustomobject]@{ Target = $Target; Mask = $mask }
+}
+Complete-WelaServiceMigration $mockRoots 6>$null
+Assert (-not $script:writes.Count) 'Ordinary configuration keeps old entries in place.'
+$rejected = $false
+try { Complete-WelaServiceMigration $mockRoots -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Could not verify the upgrade' }
+Assert ($rejected -and ($script:writes -join ',') -eq "$WelaWinSockParameters,$WelaServicesRoot") 'Verify the narrower child first and remove the parent last.'
+Assert ($script:restored -contains "$WelaWinSockParameters|194|6" -and $script:restored -contains "$WelaServicesRoot|194|65542") 'Restore the prior audit rights if migration verification fails.'
+
 [Console]::WriteLine("PASS: $script:assertions SACL coverage assertions.")

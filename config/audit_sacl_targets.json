@@ -1,26 +1,5 @@
 {
-  "description": "Targeted System Access Control Lists (SACLs) that make Object Access File System (4663), Registry (4657) and Handle Manipulation (4656/4658) auditing produce the events the Hayabusa/Sigma Security-channel rules rely on - WITHOUT enabling global file/registry auditing (which would flood). Only the specific autostart/persistence registry keys (ASEPs) and sensitive files referenced by the ruleset are audited. Principal is 'Everyone'. Registry keys use ContainerInherit so subkeys are covered. Objects that are absent on a given host (e.g. Wow6432Node on 32-bit, NTDS on non-DCs) are skipped. Per-user objects are handled via 'user_registry' and 'user_files': WELA enumerates every profile from ProfileList (plus C:\\Users\\Default so future users inherit the SACL), sets file SACLs under each profile, and sets registry SACLs on each user hive (loaded hives directly via HKU:\\<SID>, offline/Default hives by reg-load/unload of NTUSER.DAT). 'user_registry' keys are relative to the user hive root; 'user_files' paths are relative to the profile directory. Remaining edge cases (folder-redirected AppData on network shares, mandatory profiles) are not covered. Keys in registry_existing and user_registry_existing are only audited where they already exist, because creating them would change Windows behavior (for example Control\\MiniNt or Windows Error Reporting\\LocalDumps); WELA versions that predate these sections ignore them. An entry with \"propagation\": \"NoPropagateInherit\" reaches only the key's immediate subkeys. A '*' path segment in the *_existing sections matches every existing subkey. Entries in registry_remove are audit entries that earlier WELA versions added; WELA removes exactly those (same principal, rights and inheritance) before applying the rest.",
-  "registry_remove": [
-    {
-      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services",
-      "inherit": true,
-      "rights": [
-        "SetValue",
-        "CreateSubKey",
-        "Delete"
-      ],
-      "note": "The whole Services tree, set by earlier versions. svchost opens every service's Performance key and W32Time\\Config for write all the time (about 440 events in two idle minutes); replaced by the narrower Services entries in registry_existing"
-    },
-    {
-      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters",
-      "inherit": true,
-      "rights": [
-        "SetValue",
-        "CreateSubKey"
-      ],
-      "note": "WinSock2 Parameters and its catalogs, set by earlier versions. Processes that use Winsock (browsers, WSL, svchost) open the catalog keys with full access (about 25-85 events in two idle minutes); AutodialDLL stays covered by Services\\*\\Parameters"
-    }
-  ],
+  "description": "Targeted System Access Control Lists (SACLs) that make Object Access File System (4663), Registry (4657) and Handle Manipulation (4656/4658) auditing produce the events the Hayabusa/Sigma Security-channel rules rely on - WITHOUT enabling global file/registry auditing (which would flood). Only the specific autostart/persistence registry keys (ASEPs) and sensitive files referenced by the ruleset are audited. Principal is 'Everyone'. Registry keys use ContainerInherit so subkeys are covered. Objects that are absent on a given host (e.g. Wow6432Node on 32-bit, NTDS on non-DCs) are skipped. Per-user objects are handled via 'user_registry' and 'user_files': WELA enumerates every profile from ProfileList (plus C:\\Users\\Default so future users inherit the SACL), sets file SACLs under each profile, and sets registry SACLs on each user hive (loaded hives directly via HKU:\\<SID>, offline/Default hives by reg-load/unload of NTUSER.DAT). 'user_registry' keys are relative to the user hive root; 'user_files' paths are relative to the profile directory. Remaining edge cases (folder-redirected AppData on network shares, mandatory profiles) are not covered. Keys in registry_existing and user_registry_existing are only audited where they already exist, because creating them would change Windows behavior (for example Control\\MiniNt or Windows Error Reporting\\LocalDumps); WELA versions that predate these sections ignore them. An entry with \"propagation\": \"NoPropagateInherit\" reaches only the key's immediate subkeys. Only service-name wildcards under HKLM:\\SYSTEM\\CurrentControlSet\\Services are expanded. Classes\\* is a literal key. The two legacy_only entries preserve coverage for earlier clients. Current clients ignore them and use the narrower targets in registry_existing. Only an explicit -MigrateServiceAuditing run can replace matching old entries.",
   "registry": [
     {
       "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
@@ -297,6 +276,27 @@
         "Delete"
       ],
       "note": "SilentProcessExit monitor/LSASS dump (Potential Credential Dumping Via LSASS SilentProcessExit Technique)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Compatibility with older WELA clients. Current WELA skips this broad entry.",
+      "legacy_only": true
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Compatibility with older WELA clients. Current WELA skips this broad entry.",
+      "legacy_only": true
     }
   ],
   "registry_existing": [
@@ -3236,71 +3236,6 @@
   "audit_only": {
     "registry_existing": [
       {
-        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\TimeProviders",
-        "inherit": true,
-        "rights": [
-          "SetValue"
-        ],
-        "note": "Time provider DLLs"
-      },
-      {
-        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\EventLog",
-        "inherit": true,
-        "rights": [
-          "SetValue"
-        ],
-        "note": "Event log paths and access settings",
-        "propagation": "NoPropagateInherit"
-      },
-      {
-        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\PortProxy",
-        "inherit": true,
-        "rights": [
-          "SetValue"
-        ],
-        "note": "Port forwarding configuration"
-      },
-      {
-        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\DomainProfile",
-        "inherit": true,
-        "rights": [
-          "SetValue"
-        ],
-        "note": "Firewall domain profile"
-      },
-      {
-        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\StandardProfile",
-        "inherit": true,
-        "rights": [
-          "SetValue"
-        ],
-        "note": "Firewall standard profile"
-      },
-      {
-        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\PublicProfile",
-        "inherit": true,
-        "rights": [
-          "SetValue"
-        ],
-        "note": "Firewall public profile"
-      },
-      {
-        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\Parameters",
-        "inherit": false,
-        "rights": [
-          "SetValue"
-        ],
-        "note": "Service parameters of installed services"
-      },
-      {
-        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\NetworkProvider",
-        "inherit": false,
-        "rights": [
-          "SetValue"
-        ],
-        "note": "Network provider keys of installed services"
-      },
-      {
         "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\Instances",
         "inherit": true,
         "rights": [
@@ -3318,12 +3253,27 @@
       },
       {
         "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters",
+        "inherit": false,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "AutodialDLL is a value on Parameters itself."
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters\\Protocol_Catalog9",
         "inherit": true,
         "rights": [
-          "SetValue",
-          "CreateSubKey"
+          "SetValue"
         ],
-        "note": "Winsock catalog changes"
+        "note": "WinSock catalog entries need their own inherited write auditing."
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters\\NameSpace_Catalog5",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "WinSock catalog entries need their own inherited write auditing."
       }
     ]
   }
