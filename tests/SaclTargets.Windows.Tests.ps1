@@ -139,8 +139,14 @@ Assert ($first -match '\[(OK|WARN)\] HKLM:\\SYSTEM\\CurrentControlSet\\Services\
 # Background volume: registry object-access events written while the runner sits idle.
 $quietStart = Get-Date
 Start-Sleep -Seconds 120
-$quiet = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656, 4657, 4663; StartTime = $quietStart } -ErrorAction SilentlyContinue | ForEach-Object {
-    $x = [xml]$_.ToXml(); $d = @{ Id = $_.Id }; foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' }; [pscustomobject]$d
+$quietEnd = Get-Date
+# Get-WinEvent can round a DateTime in FilterHashtable down to the second.
+# The last few migration operations can then look like idle activity. Check
+# event timestamps at full precision, including the entire 120-second window.
+Write-Host "Idle interval: $($quietStart.ToString('o')) through $($quietEnd.ToString('o'))"
+$quiet = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656, 4657, 4663; StartTime = $quietStart.AddSeconds(-1) } -ErrorAction SilentlyContinue |
+    Where-Object { $_.TimeCreated -ge $quietStart -and $_.TimeCreated -lt $quietEnd } | ForEach-Object {
+    $x = [xml]$_.ToXml(); $d = @{ Id = $_.Id; TimeCreated = $_.TimeCreated.ToString('o'); RecordId = $_.RecordId }; foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' }; [pscustomobject]$d
 } | Where-Object { $_.ObjectType -eq 'Key' })
 $top = $quiet | Group-Object Id, ObjectName, ProcessName | Sort-Object Count -Descending | Select-Object -First 20 Count, Name
 $top | Format-Table -AutoSize | Out-String -Width 400 | Set-Content -LiteralPath (Join-Path $root 'quiet-window.txt') -Encoding UTF8
