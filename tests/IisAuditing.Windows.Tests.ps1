@@ -78,8 +78,9 @@ $originalPrecedence = Get-WelaIisPrecedence
 Assert ($originalPrecedence.State -ne 'Unknown') 'The original precedence value is one the fixture can restore.'
 $originalBackups = @(WelaBackups)
 $targets = @(Get-WelaIisSaclTargets)
-$originalSacl = @{}; $originalDacl = @{}
+$originalSacl = @{}; $originalDacl = @{}; $originalAuditEntries = @{}
 foreach ($t in $targets) {
+    $originalAuditEntries[$t.NativeName] = SaclText $t
     $originalSacl[$t.NativeName] = [Convert]::ToBase64String([WELA.IisNative]::ReadSacl($t.NativeName, $t.NativeType))
     if ($t.Kind -eq 'FileSystem') { $originalDacl[$t.NativeName] = (Get-Acl -LiteralPath $t.NativeName).GetSecurityDescriptorSddlForm('Owner, Group, Access') }
 }
@@ -91,19 +92,27 @@ $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
 $callback = [Security.AccessControl.CommonAce]::new([Security.AccessControl.AceFlags]0x40, [Security.AccessControl.AceQualifier]::SystemAudit, 1, $everyone, $true, $null)
 Assert (-not (ConvertTo-WelaIisAceRows @($callback)).Ordinary) 'A callback audit ACE is not treated as unconditional.'
 try {
-    # Owned non-compliance: no object auditing, a trimmed W3C field list and error-only logging.
-    SetMask $fs 0; SetMask $reg 0
+    # A pre-existing failure bit must survive configure and restore. Test both an
+    # absent precedence value and a disabled DWORD across the two engines.
+    $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        Remove-ItemProperty -LiteralPath $lsa -Name SCENoApplyLegacyAuditPolicy -ErrorAction SilentlyContinue
+    } else { Set-ItemProperty -LiteralPath $lsa -Name SCENoApplyLegacyAuditPolicy -Value 0 -Type DWord }
+    $beforePrecedence = Get-WelaIisPrecedence
+    Assert ($beforePrecedence.State -eq $(if ($PSVersionTable.PSEdition -eq 'Desktop') { 'NotConfigured' } else { 'Disabled' })) 'The fixture owns its initial policy precedence.'
+    SetMask $fs 2; SetMask $reg 0
     $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/sites', '/siteDefaults.logFile.logExtFileFlags:Date,Time,ClientIP,UriStem,HttpStatus', '/commit:apphost')
     # Set the application first, so its local override remains when the server is
     # changed to the same value. Equal effective values cannot prove inheritance.
     $null = Native $appcmd @('set', 'config', 'Default Web Site/', '-section:system.webServer/httpLogging', '/selectiveLogging:LogError', '/commit:apphost')
     $null = Native $appcmd @('set', 'config', '-section:system.webServer/httpLogging', '/selectiveLogging:LogError', '/commit:apphost')
     $fixture = [xml]([IO.File]::ReadAllText($apphost))
+    $fixtureHash = (Get-FileHash -LiteralPath $apphost).Hash
     Assert ($null -ne $fixture.SelectSingleNode("//location[@path='Default Web Site' or @path='Default Web Site/']/system.webServer/httpLogging[@selectiveLogging='LogError']")) 'The application has an explicit override matching the server.'
 
     $audit = Public 'audit' @()
     Assert ($audit.ExitCode -eq 0 -and $audit.Output -match '\[MISSING\] File System success auditing' -and $audit.Output -match '\[MISSING\] Site defaults: UriQuery, HttpSubStatus, Win32Status') "Audit reports what is missing: $($audit.Output)"
-    Assert ((Get-WelaIisAuditPolicyMask -Guid $fs) -eq 0 -and ((SiteDefaultFlags) -join ',') -ceq 'Date,Time,ClientIP,UriStem,HttpStatus' -and @(WelaBackups).Count -eq $originalBackups.Count) 'Audit changes nothing.'
+    Assert ((Get-WelaIisAuditPolicyMask -Guid $fs) -eq 2 -and ((SiteDefaultFlags) -join ',') -ceq 'Date,Time,ClientIP,UriStem,HttpStatus' -and @(WelaBackups).Count -eq $originalBackups.Count) 'Audit changes nothing.'
 
     $configure = Public 'configure' @('-IisAuditAction', 'Configure', '-Auto')
     Assert ($configure.ExitCode -eq 0 -and $configure.Output -notmatch '\[ERROR\]') "Configure succeeds: $($configure.Output)"
@@ -120,6 +129,14 @@ try {
     Assert ((Read-WelaIisHttpLogging 'Default Web Site/').selectiveLogging -eq 'LogAll') 'The matching application override is fixed in the first run.'
     $newBackups = @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })
     Assert ($newBackups.Count -eq 1 -and $configure.Output -match [regex]::Escape("appcmd restore backup $($newBackups[0])")) 'IIS configuration is backed up once and the restore command is printed.'
+    $id = $newBackups[0]
+    $store = Get-WelaIisBackupDirectory
+    $list = Public 'list' @('-IisAuditAction', 'ListBackups')
+    Assert ($list.ExitCode -eq 0 -and $list.Output -match $id -and $configure.Output -match "Restore -IisAuditBackup $id") 'The protected rollback record has the same ID as the IIS backup.'
+    $saved = Read-WelaIisBackupFile $id before
+    $receipt = Read-WelaIisBackupFile $id after
+    Assert ($saved.Id -ceq $id -and $receipt.Started -contains 'IIS' -and $receipt.Started -contains 'Precedence' -and $receipt.Started -contains 'Registry' -and $receipt.Started -contains 'FileSystem') 'Windows and IIS changes share a verified restore point.'
+    Assert (@($saved.Items | Where-Object Group -eq 'Sacl').Count -gt 0) 'The protected record contains SACL originals.'
     $after = Get-WelaIisAuditPlan
     Assert (@($after.Rules | Where-Object { $_.State -notin @('Ready', 'NotApplicable') }).Count -eq 0 -and $configure.Output -match '\[READY\] IIS2Bleed request rules') "Every applicable rule has its prerequisites: $(@($after.Rules | ForEach-Object { $_.Id + '=' + $_.State }) -join ', ')"
 
@@ -161,9 +178,47 @@ try {
     foreach ($field in @('date', 'time', 'c-ip', 'cs-uri-stem', 'cs-uri-query', 'sc-status', 'sc-substatus', 'sc-win32-status')) { Assert ((($header -split ' ') | Select-Object -Skip 1) -contains $field) "W3C header has $field." }
     Assert (@($lines | Where-Object { $_ -match '/wela~1\.htm probe=1 (\S+ )*404 ' }).Count -ge 1) 'The short-name request is logged with its query and 404.'
     Save 'evidence.json' @{ FileEvents = $fileEvents; KeyEvents = $(if ($autogen.Count) { $keyEvents }); LogHeader = $header; LogLines = @($lines | Where-Object { $_ -match 'wela~1' }); AutoGenKeys = $autogen.Count }
+
+    # Verify the public rollback command rather than relying on fixture cleanup.
+    $restoreArgs = @('-IisAuditAction', 'Restore', '-IisAuditBackup', $id, '-Auto')
+    $configuredHash = (Get-FileHash -LiteralPath $apphost).Hash
+    $protectedPath = Join-Path $store "$id.before"
+    $good = [IO.File]::ReadAllBytes($protectedPath)
+    try {
+        $bad = $good.Clone()
+        $bad[$bad.Length - 1] = $bad[$bad.Length - 1] -bxor 1
+        [IO.File]::WriteAllBytes($protectedPath, $bad)
+        $rejected = Public 'corrupt' $restoreArgs
+        Assert ($rejected.ExitCode -eq 1 -and $rejected.Output -match 'Nothing was changed' -and (Get-FileHash -LiteralPath $apphost).Hash -eq $configuredHash -and (Get-WelaIisAuditPolicyMask $fs) -eq 3) "Tampered state must be rejected: $($rejected.Output)"
+    } finally { [IO.File]::WriteAllBytes($protectedPath, $good) }
+    SetMask $reg 3
+    $stale = Public 'stale' $restoreArgs
+    Assert ($stale.ExitCode -eq 1 -and $stale.Output -match 'post-change state' -and (Get-FileHash -LiteralPath $apphost).Hash -eq $configuredHash -and (Get-WelaIisAuditPolicyMask $reg) -eq 3) "A concurrent policy change blocks restore before IIS changes: $($stale.Output)"
+    SetMask $reg 1
+    $partial = Public 'restore-sacl' ($restoreArgs + @('-IisAuditControl', 'Sacl'))
+    Assert ($partial.ExitCode -eq 0 -and $partial.Output -notmatch 'stops IIS' -and (Get-FileHash -LiteralPath $apphost).Hash -eq $configuredHash -and (Get-WelaIisAuditPolicyMask $reg) -eq 1) "SACL-only restore leaves IIS and policy intact: $($partial.Output)"
+    foreach ($t in $targets) {
+        Assert ((SaclText $t) -ceq $originalAuditEntries[$t.NativeName]) "Original audit entries restored on $($t.Display)."
+        if ($t.Kind -eq 'FileSystem') { Assert ((Get-Acl -LiteralPath $t.NativeName).GetSecurityDescriptorSddlForm('Owner, Group, Access') -ceq $originalDacl[$t.NativeName]) "Rollback leaves the owner and DACL intact on $($t.Display)." }
+    }
+    $restore = Public 'restore' $restoreArgs
+    Assert ($restore.ExitCode -eq 0 -and $restore.Output -match 'Verified the selected settings' -and $restore.Output -match 'stops IIS') "Restore succeeds: $($restore.Output)"
+    Assert ((Get-FileHash -LiteralPath $apphost).Hash -eq $fixtureHash) 'AppCmd restored the exact pre-Configure applicationHost.config bytes.'
+    Assert ((Get-WelaIisAuditPolicyMask $fs) -eq 2 -and (Get-WelaIisAuditPolicyMask $reg) -eq 0 -and (Get-WelaIisPrecedence).State -eq $beforePrecedence.State) 'Original masks and policy precedence restored.'
+    $restoredAgain = Public 'restore-repeat' $restoreArgs
+    Assert ($restoredAgain.ExitCode -eq 0 -and $restoredAgain.Output -match 'Nothing to restore' -and $restoredAgain.Output -notmatch 'stops IIS') "Repeat restore skips AppCmd: $($restoredAgain.Output)"
+    Save 'rollback.json' @{ Precedence = $beforePrecedence.State; ApplicationHostRestored = ((Get-FileHash -LiteralPath $apphost).Hash -eq $fixtureHash); Service = [string](Get-Service W3SVC).Status; Targets = $targets.Count; Masks = @((Get-WelaIisAuditPolicyMask $fs), (Get-WelaIisAuditPolicyMask $reg)) }
 } catch { $failure = $_ } finally {
     try { [IO.File]::WriteAllBytes($apphost, $originalHost) } catch { $cleanupErrors += "applicationHost.config: $_" }
-    foreach ($name in @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })) { try { $null = Native $appcmd @('delete', 'backup', $name) } catch { $cleanupErrors += "IIS backup ${name}: $_" } }
+    foreach ($name in @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })) {
+        try {
+            $null = Native $appcmd @('delete', 'backup', $name)
+            foreach ($suffix in @('before','after')) {
+                $file = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) "WELA-IisAuditing\$name.$suffix"
+                if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+            }
+        } catch { $cleanupErrors += "IIS backup ${name}: $_" }
+    }
     foreach ($g in @($fs, $reg)) { try { SetMask $g $originalMasks[$g] } catch { $cleanupErrors += "audit mask ${g}: $_" } }
     try {
         if ($originalPrecedence.State -eq 'NotConfigured') { Remove-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name SCENoApplyLegacyAuditPolicy -ErrorAction SilentlyContinue }

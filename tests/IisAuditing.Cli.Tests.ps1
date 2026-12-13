@@ -12,10 +12,18 @@ function Wela([string[]]$Arguments) {
 
 $r = Wela @('iis-auditing', '-Help')
 Assert ($r.ExitCode -eq 0 -and $r.Output -match 'Usage: \./WELA\.ps1 iis-auditing' -and $r.Output -match 'never installs') 'Help describes the command and exits 0.'
+Assert ($r.Output -match 'IisAuditBackup' -and $r.Output -match 'ListBackups' -and $r.Output -match 'stops IIS') 'Help explains named rollback and downtime.'
 $r = Wela @('help')
 Assert ($r.Output -match 'iis-auditing -IisAuditAction Configure') 'The command list includes iis-auditing.'
 foreach ($case in @(
     @{ Args = @('iis-auditing', '-IisAuditAction', 'Plan'); Pattern = "Invalid -IisAuditAction 'Plan'" },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Restore'); Pattern = 'Restore requires' },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Restore', '-Auto'); Pattern = 'Restore requires' },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Restore', '-IisAuditBackup', '..\WELA-20261213-010000-abcdef012345'); Pattern = 'Restore requires' },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Restore', '-IisAuditBackup', 'WELA-20261213-010000-abcdef012345.before'); Pattern = 'Restore requires' },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Restore', '-IisAuditBackup', 'WELA-20261213-010000-abcdef012345', '-WhatIf'); Pattern = 'Unexpected arguments' },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', '-IisAuditBackup', 'WELA-20261213-010000-abcdef012345'); Pattern = 'only used with Restore' },
+    @{ Args = @('iis-auditing', '-IisAuditAction', 'ListBackups', '-Auto'); Pattern = 'only used with Configure or Restore' },
     @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', '-IisAuditControl', 'Bogus'); Pattern = "Invalid -IisAuditControl 'Bogus'" },
     @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', '-IisAuditControl', 'AuditPolicy,Bogus'); Pattern = "Invalid -IisAuditControl 'Bogus'" },
     @{ Args = @('iis-auditing', '-IisAuditAction', 'Configure', '-IisAuditControl', ','); Pattern = 'non-empty control names' },

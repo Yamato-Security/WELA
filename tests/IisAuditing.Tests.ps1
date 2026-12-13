@@ -44,6 +44,12 @@ function Reset {
     $script:out = New-Object System.Collections.Generic.List[string]
     $script:backups = 0
     $script:backupFails = $false
+    $script:storage = @{}
+    $script:nativeConfig = @{}
+    $script:failStage = $null
+    $script:onBeforeSaved = $null
+    $script:ignoreRestore = $false
+    $script:sharedConfig = $false
     $script:ignoreSet = $false
     $script:failRead = $false
     $script:response = 'Y'
@@ -63,26 +69,55 @@ function Read-WelaIisSaclAces {
     if ($script:failRead) { throw 'A required privilege is not held by the client.' }
     return @($script:acl[$Target.NativeName])
 }
-function Add-WelaIisSaclAce {
+function Get-WelaIisSaclChange {
     param($Target)
+    $aces = @(Read-WelaIisSaclAces $Target)
+    $before = ConvertTo-Json -InputObject $aces -Compress
+    if (-not (Test-WelaIisSaclCompliant $aces $Target)) {
+        $aces += [pscustomobject]@{ Sid = 'S-1-1-0'; Mask = $Target.Mask; Flags = $Target.Flags; Ordinary = $true }
+    }
+    [pscustomobject]@{ Before = $before; After = (ConvertTo-Json -InputObject $aces -Compress) }
+}
+function Set-WelaIisSaclImage {
+    param($Target, $Image)
     Assert ($Target.NativeName -in @($autogen, $webadmin)) 'Only discovered targets are written.'
-    if (Test-WelaIisSaclCompliant @($script:acl[$Target.NativeName]) $Target) { return $false }
     $script:writes.Add("sacl:$($Target.NativeName):$($Target.Mask):$($Target.Flags)")
-    $script:acl[$Target.NativeName] = @($script:acl[$Target.NativeName]) + [pscustomobject]@{ Sid = 'S-1-1-0'; Mask = $Target.Mask; Flags = $Target.Flags; Ordinary = $true }
-    return $true
+    $script:acl[$Target.NativeName] = @(ConvertFrom-Json -InputObject $Image)
+}
+function Test-WelaIisLocalConfig { if ($script:sharedConfig) { throw 'Shared configuration' } }
+function Get-WelaIisConfigFingerprint {
+    param($Id, [switch]$Saved)
+    if ($Saved) { return $script:nativeConfig[$Id] }
+    ConvertTo-Json -InputObject $script:iis -Compress -Depth 10
+}
+function Write-WelaIisBackupFile {
+    param($Id, $Stage, $Data)
+    if ($script:failStage -eq $Stage) { throw 'Mock storage failure' }
+    $script:storage.Add("$Id.$Stage", (ConvertTo-Json -InputObject $Data -Compress -Depth 8))
+    if ($Stage -eq 'before' -and $script:onBeforeSaved) { & $script:onBeforeSaved }
+}
+function Read-WelaIisBackupFile {
+    param($Id, $Stage)
+    if ($script:storage.ContainsKey("$Id.$Stage")) { ConvertFrom-Json -InputObject $script:storage["$Id.$Stage"] }
 }
 function Get-WelaIisPrecedence { $script:precedence }
 function Set-ItemProperty {
     param($LiteralPath, $Name, $Value, $Type, $ErrorAction)
-    Assert ($LiteralPath -eq 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -and $Name -ceq 'SCENoApplyLegacyAuditPolicy' -and $Value -eq 1 -and $Type -ceq 'DWord') 'Only typed audit precedence is written.'
+    Assert ($LiteralPath -eq 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -and $Name -ceq 'SCENoApplyLegacyAuditPolicy' -and $Value -in @(0,1) -and $Type -ceq 'DWord') 'Only typed audit precedence is written.'
     $script:writes.Add('precedence')
-    $script:precedence = [pscustomobject]@{ State = 'Enabled'; Value = 1; Type = 'DWord' }
+    $script:precedence = [pscustomobject]@{ State = $(if ($Value) { 'Enabled' } else { 'Disabled' }); Value = $Value; Type = 'DWord' }
+}
+function Remove-ItemProperty {
+    param($LiteralPath, $Name, $ErrorAction)
+    Assert ($LiteralPath -eq 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -and $Name -ceq 'SCENoApplyLegacyAuditPolicy') 'Only the previously absent precedence value is removed.'
+    $script:writes.Add('remove precedence')
+    $script:precedence = [pscustomobject]@{ State = 'NotConfigured'; Value = $null; Type = $null }
 }
 function Get-WelaIisAuditPolicyMask { param($Guid) $script:masks[$Guid] }
 function Invoke-WelaIisAuditpol {
-    param($Guid)
+    param($Guid, [switch]$DisableSuccess)
     $script:writes.Add("auditpol:$Guid")
-    $script:masks[$Guid] = $script:masks[$Guid] -bor 1
+    $script:masks[$Guid] = if ($DisableSuccess) { $script:masks[$Guid] -band 2 } else { $script:masks[$Guid] -bor 1 }
     if ($script:onAuditpol) { & $script:onAuditpol }
 }
 function Attr($Map) { (@($Map.Keys | ForEach-Object { "$_=""$($Map[$_])""" }) -join ' ') }
@@ -115,7 +150,13 @@ function Invoke-WelaIisAppcmd {
     if ($Arguments[0] -eq 'add' -and $Arguments[1] -eq 'backup') {
         if ($script:backupFails) { throw 'ERROR ( message:Cannot create backup. )' }
         Assert ($Arguments[2] -like 'WELA-*') 'Backups are named WELA-<timestamp>.'
+        $script:nativeConfig.Add($Arguments[2], (Get-WelaIisConfigFingerprint))
         $script:backups++; $script:writes.Add('backup'); return 'BACKUP object "WELA" added'
+    }
+    if ($Arguments[0] -eq 'restore' -and $Arguments[1] -eq 'backup') {
+        $script:writes.Add('restore')
+        if (-not $script:ignoreRestore) { $script:iis = ConvertFrom-Json -InputObject $script:nativeConfig[$Arguments[2]] }
+        return 'Restored'
     }
     Assert ($Arguments[0] -eq 'set') "Only list, add backup and set are used: $a"
     Assert ($script:backups -ge 1) 'IIS is backed up before the first change.'
@@ -331,7 +372,7 @@ Assert ((Row $r 'Site defaults').Status -ceq 'Failed' -and (Row $r 'Site default
 Reset
 $script:backupFails = $true
 $r = Configure -Control W3cLogging
-Assert ($r.Errors -ge 1 -and -not @($script:writes | Where-Object { $_ -like 'appcmd:*' }).Count -and (Row $r 'Site defaults').Detail -match 'Cannot create backup') 'No IIS change is made without a backup.'
+Assert ($r.Errors -ge 1 -and $script:writes.Count -eq 0 -and (Row $r 'Backup').Detail -match 'Cannot create backup') 'No IIS change is made without a backup.'
 
 Reset
 $script:ignoreSet = $true
@@ -372,6 +413,95 @@ $script:acl[$autogen] = @(
 $r = Configure -Control Sacl
 Assert ($r.Errors -eq 0 -and $script:writes.Count -eq 0) 'Effective inherited and split entries already cover the file, registry key and subkeys.'
 Assert ((Get-WelaIisMergedFlags 'Date, Time ,Cookie' @('Date', 'ClientIP')) -ceq 'Date,Time,Cookie,ClientIP') 'Flag merging trims, keeps and appends.'
+
+# --- Backup, rollback and interrupted runs ------------------------------------------------------
+Reset
+$noWrite = Invoke-WelaIisAuditing
+$script:response = 'n'
+$declined = Configure -Prompt
+Assert (-not $script:storage.Count -and -not $script:backups) 'Audit and a declined Configure create no backup.'
+$script:backupFails = $true
+$r = Configure
+Assert ($r.Errors -and -not $script:writes.Count -and -not $script:storage.Count) 'IIS backup failure also prevents Windows changes.'
+Reset
+$script:sharedConfig = $true
+$r = Configure
+Assert ($r.Errors -and -not $script:writes.Count) 'Unsupported shared IIS configuration prevents every change.'
+Reset
+$script:failStage = 'before'
+$r = Configure
+Assert ($r.Errors -and $script:writes.Count -eq 1 -and $script:writes[0] -eq 'backup') 'Storage failure after the AppCmd snapshot prevents all setting changes.'
+Reset
+$script:onBeforeSaved = {
+    Assert ($script:writes.Count -eq 1 -and $script:writes[0] -eq 'backup') 'Both backups precede even the first Windows change.'
+}
+$r = Configure
+$id = $r.BackupId
+Assert ($id -cmatch $WelaIisBackupPattern -and $script:storage.Count -eq 2 -and (Printed "Restore -IisAuditBackup $id")) 'One backup ID identifies the originals and the completed change record.'
+$again = Configure
+Assert (-not $again.BackupId -and $script:storage.Count -eq 2) 'Configure does not create a redundant backup.'
+$before = $script:writes.Count
+$script:response = ''
+Assert (Restore-WelaIisBackup $id) 'The default answer declines Restore.'
+Assert ($before -eq $script:writes.Count -and (Printed '^PROMPT: Restore these settings\? \(y/N\)') -and (Printed 'AppCmd restore stops IIS')) 'Restore warns and waits for explicit consent.'
+Assert (Restore-WelaIisBackup $id -Auto) "Restore succeeds: $($script:out -join ' ')"
+Assert ($script:masks[$fs] -eq 2 -and $script:masks[$reg] -eq 0 -and $script:precedence.State -eq 'NotConfigured') 'Windows masks, failure bits and an absent registry value are restored.'
+Assert ($script:acl[$webadmin].Count -eq 0 -and $script:acl[$autogen].Count -eq 1 -and $script:acl[$autogen][0].Flags -eq 130) 'Only the original audit entries remain.'
+Assert ($script:writes[$before] -eq 'restore' -and $script:writes[-1] -eq 'remove precedence' -and $script:iis.Server.selectiveLogging -eq 'LogError') 'IIS is restored before Windows policy and precedence last.'
+$before = $script:writes.Count
+Assert ((Restore-WelaIisBackup $id -Auto) -and $script:writes.Count -eq $before) 'Repeat Restore is a no-op and never stops IIS twice.'
+
+Reset
+$script:precedence = [pscustomobject]@{ State = 'Disabled'; Value = 0; Type = 'DWord' }
+$r = Configure -Control AuditPolicy
+Assert ($script:backups -eq 0 -and $script:storage.Count -eq 2) 'Policy-only runs do not create an AppCmd snapshot.'
+Assert ((Restore-WelaIisBackup $r.BackupId -Auto) -and $script:precedence.Value -eq 0 -and $script:precedence.Type -eq 'DWord') 'A prior zero DWORD is preserved instead of deleting the value.'
+Assert (-not (Printed 'AppCmd restore stops IIS')) 'Windows-only rollback does not require an IIS outage.'
+Reset
+$r = Configure
+$script:iis.Server.selectiveLogging = 'LogSuccessful'
+$before = $script:writes.Count
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes.Count -eq $before) 'Later changes to IIS block rollback before any changes.'
+Assert ((Restore-WelaIisBackup $r.BackupId -Control AuditPolicy,Sacl -Auto) -and $script:masks[$reg] -eq 0 -and $script:writes -notcontains 'restore') 'Windows-only rollback works even if IIS has drifted.'
+Reset
+$r = Configure
+$script:nativeConfig[$r.BackupId] += 'tampered'
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes -notcontains 'restore') 'Modified native backup is refused.'
+Reset
+$r = Configure
+$script:acl[$webadmin] += [pscustomobject]@{ Sid = 'S-1-5-18'; Mask = 1; Flags = 64; Ordinary = $true }
+$before = $script:writes.Count
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes.Count -eq $before) 'A later SACL edit blocks the whole restore, including IIS.'
+Reset
+$r = Configure
+$script:masks[$fs] = 1
+$before = $script:writes.Count
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes.Count -eq $before) 'A policy change affecting the failure bit is never overwritten.'
+Reset
+$r = Configure -Control AuditPolicy
+$script:onPrompt = { $script:masks[$reg] = 3 }
+$before = $script:writes.Count
+Assert (-not (Restore-WelaIisBackup $r.BackupId) -and $script:writes.Count -eq $before) 'A setting that changes during confirmation is rechecked before its write.'
+Reset
+$script:onBeforeSaved = { $script:acl[$webadmin] = @([pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 1; Flags = 64; Ordinary = $true }) }
+$r = Configure -Control Sacl
+Assert ((Restore-WelaIisBackup $r.BackupId -Auto) -and $script:acl[$webadmin].Count -eq 1) 'A concurrent fix by another administrator is excluded from the change record.'
+Reset
+$script:onBeforeSaved = { $script:acl[$webadmin] = @([pscustomobject]@{ Sid = 'S-1-5-18'; Mask = 1; Flags = 64; Ordinary = $true }) }
+$r = Configure -Control Sacl
+Assert ($r.Errors -eq 1 -and $script:acl[$webadmin].Count -eq 1) 'A stale SACL snapshot cannot authorize a new write.'
+Assert ((Restore-WelaIisBackup $r.BackupId -Auto) -and $script:acl[$autogen].Count -eq 1) 'The successful part of a failed configuration can be restored.'
+Reset
+$r = Configure
+$script:ignoreRestore = $true
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto) -and (Printed 'verification failed') -and $script:masks[$reg] -eq 1) 'A silent native restore failure is detected before other groups change.'
+Reset
+$script:failStage = 'after'
+$r = Configure
+Assert ($r.Errors -and $script:storage.Count -eq 1 -and (Printed 'Originals retained')) 'Failure to save the final record does not lose the verified original.'
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto)) 'Interrupted runs require interactive review.'
+Assert (-not (Restore-WelaIisBackup $r.BackupId) -and $script:writes -notcontains 'restore') 'An interrupted IIS write lacks a post-change fingerprint. Never blindly overwrite IIS.'
+Assert ((Restore-WelaIisBackup $r.BackupId -Control AuditPolicy,Sacl) -and $script:masks[$reg] -eq 0) 'Windows settings matching the preapproved plan can be recovered after an interruption.'
 
 [Console]::WriteLine("PASS: $script:assertions IIS auditing assertions.")
 exit 0
