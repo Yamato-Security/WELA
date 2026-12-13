@@ -190,6 +190,9 @@ Assert ((Rule $r.Rules '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5').State -ceq 'Missi
 $bleed = (Rule $r.Rules 'kumade-sigma-scan-iis2bleed').Missing -join ' '
 $nemes = (Rule $r.Rules 'kumade-sigma-scan-nemesiis').Missing -join ' '
 Assert ($bleed -match 'Win32Status' -and $bleed -match 'selectiveLogging' -and $nemes -notmatch 'Win32Status' -and $nemes -match 'UriQuery') 'Each W3C rule lists only the fields it reads, plus shared settings.'
+$bypass = (Rule $r.Rules 'kumade-sigma-scan-cve-2026-105519').Missing -join ' '
+Assert ($nemes -match 'TimeTaken' -and $nemes -match 'UserAgent' -and $nemes -notmatch 'UserName' -and $bleed -notmatch 'TimeTaken|UserAgent|UserName' -and $bypass -match 'UserName' -and $bypass -notmatch 'Win32Status|TimeTaken|UserAgent') 'The new fields are reported only against the rules that read them.'
+Assert (-not @($r.Rules | Where-Object { ($_.Missing -join ' ') -match '\bMethod\b' }).Count -and (Printed 'Method, UserName, UserAgent, TimeTaken')) 'cs-method is a triage field: required in the logs, not by a rule.'
 Assert ((Scope $r "Site 'Default Web Site'").Status -ceq 'FollowsSiteDefaults' -and (Scope $r "Site 'Legacy'").Status -ceq 'ChangeRequired') 'Sites follow the site defaults unless they have their own logFile values.'
 Assert ((@($r.Plan.Sacl.Targets | Where-Object { $_.NativeName -eq $autogen })[0]).Status -ceq 'ChangeRequired') 'A failure-only entry does not satisfy the success requirement.'
 Assert ((Printed '^\s+\[MISSING\] File System success auditing \(current: Failure\)') -and (Printed '\[MISSING\] HKLM\\SOFTWARE\\Microsoft\\ASP.NET') -and (Printed '\[MISSING\] Request logging for ''Default Web Site/''') -and (Printed '\[MISSING\] Request logging for ''Legacy/''')) 'Audit prints effective request settings without guessing inheritance.'
@@ -203,11 +206,11 @@ Assert ($r.Errors -eq 0 -and -not $r.Aborted) 'Configure succeeds on a supported
 Assert ($script:precedence.Value -eq 1 -and $script:masks[$fs] -eq 3 -and $script:masks[$reg] -eq 1) 'Precedence and success auditing are enabled, and an existing failure bit is kept.'
 Assert ($script:writes.IndexOf('precedence') -lt $script:writes.IndexOf("auditpol:$fs")) 'Precedence is set before the subcategories.'
 Assert ($script:writes -contains "sacl:${autogen}:9:66" -and $script:writes -contains "sacl:${webadmin}:1:64") 'Registry and file targets get the exact audit entries.'
-Assert ($script:iis.Defaults.logExtFileFlags -ceq 'Date,Time,Cookie,ClientIP,UriStem,HttpStatus,UriQuery,HttpSubStatus,Win32Status' -and $script:iis.Defaults.logTargetW3C -ceq 'ETW,File') 'Missing fields and the File target are added; existing ones keep their order.'
-Assert ($script:iis.Sites[1].Explicit.logExtFileFlags -ceq 'Date,Time,ClientIP,UriStem,UriQuery,HttpStatus,HttpSubStatus,Win32Status' -and -not $script:iis.Sites[0].Explicit.Count) 'Only the site with its own values is changed.'
+Assert ($script:iis.Defaults.logExtFileFlags -ceq 'Date,Time,Cookie,ClientIP,UriStem,HttpStatus,UriQuery,HttpSubStatus,Win32Status,Method,UserName,UserAgent,TimeTaken' -and $script:iis.Defaults.logTargetW3C -ceq 'ETW,File') 'Missing fields and the File target are added; existing ones keep their order.'
+Assert ($script:iis.Sites[1].Explicit.logExtFileFlags -ceq 'Date,Time,ClientIP,UriStem,UriQuery,HttpStatus,HttpSubStatus,Win32Status,Method,UserName,UserAgent,TimeTaken' -and -not $script:iis.Sites[0].Explicit.Count) 'Only the site with its own values is changed.'
 Assert ($script:iis.Server.selectiveLogging -ceq 'LogAll' -and $script:iis.Apps['Legacy/'].selectiveLogging -ceq 'LogAll' -and -not $script:iis.Apps['Default Web Site/'].Count) 'Server logging and the overriding application log every request.'
 Assert ($script:backups -eq 1 -and $script:writes.IndexOf('backup') -lt $script:writes.IndexOf(@($script:writes | Where-Object { $_ -like 'appcmd:*' })[0])) 'IIS is backed up once, before the first IIS change.'
-Assert (@($r.Rules | Where-Object { $_.State -ne 'Ready' }).Count -eq 0) 'All four rules are ready afterwards.'
+Assert (@($r.Rules | Where-Object { $_.State -ne 'Ready' }).Count -eq 0) 'All five rules are ready afterwards.'
 Assert (@($r.Results | Where-Object { $_.Status -eq 'Applied' }).Count -eq 9 -and (Row $r "Request logging for 'Default Web Site/'").Status -eq 'AlreadyCompliant') 'Nine changes and one application fixed by inheritance.'
 Assert ((Printed '^Additional verification:') -and (Printed 'Recheck application request logging \(2 affected\)') -and -not (Printed 'Request logging for ''(Default Web Site|Legacy)/''')) 'Configure groups routine checks in the report, plan and results.'
 Assert ((Printed 'Applications checked: 2$') -and (Printed 'No local change needed: 1$') -and (Printed 'Application overrides corrected: 1$') -and (Printed 'Failed: 0$')) 'The summary separates inherited coverage from local overrides.'
@@ -274,14 +277,14 @@ Assert ($script:iis.Server.selectiveLogging -ceq 'LogAll' -and $script:masks[$fs
 Reset
 $script:iis.Mode = 'CentralW3C'
 $r = Configure
-Assert ($r.Errors -eq 0 -and $script:iis.Central.enabled -ceq 'true' -and $script:iis.Central.logExtFileFlags -ceq 'Date,Time,ClientIP,UriStem,UriQuery,HttpStatus,HttpSubStatus,Win32Status' -and -not @($script:writes | Where-Object { $_ -like '*siteDefaults*' }).Count) 'Central W3C logging is configured instead of the site defaults.'
+Assert ($r.Errors -eq 0 -and $script:iis.Central.enabled -ceq 'true' -and $script:iis.Central.logExtFileFlags -ceq 'Date,Time,ClientIP,UriStem,UriQuery,HttpStatus,HttpSubStatus,Win32Status,Method,UserName,UserAgent,TimeTaken' -and -not @($script:writes | Where-Object { $_ -like '*siteDefaults*' }).Count) 'Central W3C logging is configured instead of the site defaults.'
 
 Reset
 $script:iis.Module.Global = $false; $script:iis.Module.Server = $false
 $a = Invoke-WelaIisAuditing -Action Audit
 $m = Scope $a 'IIS HTTP Logging module'
 Assert ($a.Errors -eq 1 -and $m.Status -ceq 'Blocked' -and $m.Diagnostic -match 'not installed' -and $a.Plan.W3c.Status -ceq 'Blocked' -and (Printed '\[BLOCKED\] IIS HTTP Logging module')) 'A missing HTTP Logging role service is reported as blocked and fails Audit.'
-Assert (@($a.Rules | Where-Object { $_.Id -like 'kumade-*' -and ($_.Missing -join ' ') -match 'HttpLoggingModule' }).Count -eq 2 -and ((Rule $a.Rules '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5').Missing -join ' ') -notmatch 'HTTP Logging') 'Only the W3C rules depend on the logging module.'
+Assert (@($a.Rules | Where-Object { $_.Id -like 'kumade-*' -and ($_.Missing -join ' ') -match 'HttpLoggingModule' }).Count -eq 3 -and ((Rule $a.Rules '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5').Missing -join ' ') -notmatch 'HTTP Logging') 'Only the W3C rules depend on the logging module.'
 $r = Configure
 Assert ($r.Errors -eq 1 -and (Row $r 'IIS HTTP Logging module').Status -ceq 'Blocked' -and $script:iis.Server.selectiveLogging -ceq 'LogAll' -and $script:masks[$fs] -eq 3) 'Configure reports the missing module without installing it and applies the other settings.'
 Reset
@@ -294,7 +297,7 @@ $null = Configure
 $script:iis.Module.DisabledApps = @('Legacy/')
 $a = Invoke-WelaIisAuditing
 Assert ($a.Errors -eq 1 -and (Scope $a "IIS HTTP Logging module for 'Legacy/'").Status -eq 'Blocked') 'An application can disable the server module.'
-Assert (@($a.Rules | Where-Object { $_.State -eq 'Missing' -and $_.Id -like 'kumade-*' -and ($_.Missing -join ' ') -match 'Legacy/' }).Count -eq 2) 'An application override blocks both W3C rule groups.'
+Assert (@($a.Rules | Where-Object { $_.State -eq 'Missing' -and $_.Id -like 'kumade-*' -and ($_.Missing -join ' ') -match 'Legacy/' }).Count -eq 3) 'An application override blocks all three W3C rule groups.'
 $before = $script:writes.Count
 $r = Configure -Control W3cLogging
 Assert ($r.Errors -eq 1 -and $script:writes.Count -eq $before) 'Module overrides are reported without reinstalling or editing modules.'

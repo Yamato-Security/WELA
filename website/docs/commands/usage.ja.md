@@ -48,15 +48,18 @@ Australian Signals Directorateの推奨設定を自動で適用する:
 ```
 
 ## iis-auditing
-`iis-auditing`コマンドは、IISサーバーで**NemesIIS (CVE-2026-142748)**と**IIS2Bleed (CVE-2026-145705)**の検知に必要なログ設定を確認し、必要に応じて設定します。
-2種類のルールはそれぞれ別のログを読みます:
+`iis-auditing`コマンドは、IISサーバーで**NemesIIS (CVE-2026-142748)**と**IIS2Bleed (CVE-2026-145705)**の検知、およびKumadeの**IISアクセス制御バイパス(CVE-2026-105519)**のログチェックに必要なログ設定を確認し、必要に応じて設定します。
+ルールの種類によって読むログが異なります:
 
 | ルール | 読むログ | 必要な設定 |
 | --- | --- | --- |
 | Hayabusa: *IIS Worker Reading ASP.NET Web Administration Page From WinSxS* (SigmaHQ #6747) | Security 4663 | ファイルシステムの成功監査と、WinSxSの`aspnet_webadmin`の`default.aspx`ファイルへのReadData監査エントリ(SACL) |
 | Hayabusa: *ASP.NET Auto-Generated Machine Key Registry Access* (SigmaHQ #6750) | Security 4663 | レジストリの成功監査と、ASP.NETの`AutoGenKeys`キーへの値の照会/サブキーの列挙の監査エントリ |
-| Kumade `sigma-scan`のNemesIISルール | IIS W3Cログ | `date`、`time`、`cs-uri-stem`、`cs-uri-query` |
+| Kumade `sigma-scan`のNemesIISルール | IIS W3Cログ | `date`、`time`、`cs-uri-stem`、`cs-uri-query`と、コードが実行されたリクエストと拒否されたリクエストを区別するための`sc-status`と`time-taken`、NemesIISのスキャナーを見分けるための`cs(User-Agent)` |
 | Kumade `sigma-scan`のIIS2Bleedルールと相関ルール | IIS W3Cログ | `date`、`time`、`c-ip`、`cs-uri-stem`、`sc-status`、`sc-substatus`、`sc-win32-status`と、すべてのリクエストの記録(相関ルールは同じクライアントからの404と、その後の206を組み合わせます) |
+| Kumade `sigma-scan`のCVE-2026-105519ルールと相関ルール | IIS W3Cログ | `date`、`time`、`c-ip`、`cs-uri-stem`、`cs-uri-query`、`sc-status`、`cs-username`(相関ルールは、同じクライアントがページへのアクセスを拒否された後に、サインインしないまま別の表記で同じページから200を受け取ったことを組み合わせます) |
+
+WELAは`cs-method`も必須にしています。これを読むルールはありませんが、Webシェルがどのように使われたかがわかります。これらのフィールドはすべてIISの既定で記録されます。削除されている場合はWELAが追加し直します。
 
 管理者として実行してください。既定のアクション`Audit`は読み取り専用で、各設定の状態とルールごとに不足している条件を表示します。IISのWebサービス(`W3SVC`)が未インストールの場合、`Audit`と`Configure`では`[N/A]`と表示し、システム全体の監査ポリシーを変更しません。サービスが停止していてもインストール済みなら確認対象です。IISがインストール済みで`appcmd.exe`を利用できない場合は、`[UNKNOWN]`と表示して設定変更前に終了します。
 

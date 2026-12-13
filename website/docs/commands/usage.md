@@ -76,15 +76,18 @@ Apply Australian Signals Directorate's recommended settings without confirmation
 
 ## iis-auditing
 The `iis-auditing` command checks, and optionally configures, the logging that the detections for
-**NemesIIS (CVE-2026-142748)** and **IIS2Bleed (CVE-2026-145705)** need on an IIS server.
-The two rule sets read different logs:
+**NemesIIS (CVE-2026-142748)** and **IIS2Bleed (CVE-2026-145705)** need on an IIS server, as well as
+Kumade's log checks for the **IIS access bypass (CVE-2026-105519)**. The rule sets read different logs:
 
 | Rules | Reads | Needs |
 | --- | --- | --- |
 | Hayabusa: *IIS Worker Reading ASP.NET Web Administration Page From WinSxS* (SigmaHQ #6747) | Security 4663 | File System success auditing and a ReadData audit entry (SACL) on the WinSxS `aspnet_webadmin` `default.aspx` files |
 | Hayabusa: *ASP.NET Auto-Generated Machine Key Registry Access* (SigmaHQ #6750) | Security 4663 | Registry success auditing and a Query Value/Enumerate Subkeys audit entry on the ASP.NET `AutoGenKeys` keys |
-| Kumade `sigma-scan` NemesIIS rules | IIS W3C logs | `date`, `time`, `cs-uri-stem`, `cs-uri-query` |
+| Kumade `sigma-scan` NemesIIS rules | IIS W3C logs | `date`, `time`, `cs-uri-stem`, `cs-uri-query`, plus `sc-status` and `time-taken` to tell a request that ran code from one that was rejected, and `cs(User-Agent)` for NemesIIS scanners |
 | Kumade `sigma-scan` IIS2Bleed rules and correlation | IIS W3C logs | `date`, `time`, `c-ip`, `cs-uri-stem`, `sc-status`, `sc-substatus`, `sc-win32-status`, and every request logged (the correlation pairs a 404 with a later 206 from the same client) |
+| Kumade `sigma-scan` CVE-2026-105519 rules and correlation | IIS W3C logs | `date`, `time`, `c-ip`, `cs-uri-stem`, `cs-uri-query`, `sc-status`, `cs-username` (the correlation pairs a refusal with a later 200 on another spelling of the same page, from the same client and without a signed-in user) |
+
+WELA also requires `cs-method`, which no rule reads but which shows how a web shell was used. IIS logs all of these fields by default; WELA adds back any that were removed.
 
 Run WELA as an administrator. The default action, `Audit`, is read-only. It reports each setting
 and explains which prerequisites are missing for each rule. If the IIS web service (`W3SVC`) is

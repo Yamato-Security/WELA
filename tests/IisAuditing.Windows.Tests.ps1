@@ -111,7 +111,7 @@ try {
     Assert ($null -ne $fixture.SelectSingleNode("//location[@path='Default Web Site' or @path='Default Web Site/']/system.webServer/httpLogging[@selectiveLogging='LogError']")) 'The application has an explicit override matching the server.'
 
     $audit = Public 'audit' @()
-    Assert ($audit.ExitCode -eq 0 -and $audit.Output -match '\[MISSING\] File System success auditing' -and $audit.Output -match '\[MISSING\] Site defaults: UriQuery, HttpSubStatus, Win32Status') "Audit reports what is missing: $($audit.Output)"
+    Assert ($audit.ExitCode -eq 0 -and $audit.Output -match '\[MISSING\] File System success auditing' -and $audit.Output -match '\[MISSING\] Site defaults: UriQuery, HttpSubStatus, Win32Status, Method, UserName, UserAgent, TimeTaken') "Audit reports what is missing: $($audit.Output)"
     Assert ((Get-WelaIisAuditPolicyMask -Guid $fs) -eq 2 -and ((SiteDefaultFlags) -join ',') -ceq 'Date,Time,ClientIP,UriStem,HttpStatus' -and @(WelaBackups).Count -eq $originalBackups.Count) 'Audit changes nothing.'
 
     $configure = Public 'configure' @('-IisAuditAction', 'Configure', '-Auto')
@@ -179,7 +179,7 @@ try {
     } while ((Get-Date) -lt $deadline)
     Assert ($lines.Count) "IIS wrote a W3C log in $logDir."
     $header = @($lines | Where-Object { $_ -like '#Fields:*' })[-1]
-    foreach ($field in @('date', 'time', 'c-ip', 'cs-uri-stem', 'cs-uri-query', 'sc-status', 'sc-substatus', 'sc-win32-status')) { Assert ((($header -split ' ') | Select-Object -Skip 1) -contains $field) "W3C header has $field." }
+    foreach ($field in @('date', 'time', 'c-ip', 'cs-method', 'cs-uri-stem', 'cs-uri-query', 'cs-username', 'cs(User-Agent)', 'sc-status', 'sc-substatus', 'sc-win32-status', 'time-taken')) { Assert ((($header -split ' ') | Select-Object -Skip 1) -contains $field) "W3C header has $field." }
     Assert (@($lines | Where-Object { $_ -match '/wela~1\.htm probe=1 (\S+ )*404 ' }).Count -ge 1) 'The short-name request is logged with its query and 404.'
     Save 'evidence.json' @{ FileEvents = $fileEvents; KeyEvents = $(if ($autogen.Count) { $keyEvents }); LogHeader = $header; LogLines = @($lines | Where-Object { $_ -match 'wela~1' }); AutoGenKeys = $autogen.Count }
 

@@ -1828,12 +1828,18 @@ $WelaIisEveryone       = 'S-1-1-0'
 $WelaIisBackupPattern  = '\AWELA-[0-9]{8}-[0-9]{6}-[a-f0-9]{12}\z'
 # c-uri is cs-uri-stem plus cs-uri-query. The IIS2Bleed rules also match sc-status, sc-substatus
 # and sc-win32-status, and its correlation groups requests by c-ip within a time window.
-$WelaIisW3cFields = @('Date', 'Time', 'ClientIP', 'UriStem', 'UriQuery', 'HttpStatus', 'HttpSubStatus', 'Win32Status')
+# time-taken separates a NemesIIS request that compiled code from one rejected at once,
+# cs(User-Agent) shows NemesIIS scanners, cs-username shows whether a client was signed in
+# (CVE-2026-105519) and cs-method shows how a web shell was used. IIS logs all four by default.
+$WelaIisW3cFields = @('Date', 'Time', 'ClientIP', 'UriStem', 'UriQuery', 'HttpStatus', 'HttpSubStatus', 'Win32Status', 'Method', 'UserName', 'UserAgent', 'TimeTaken')
 $WelaIisRules = @(
     [pscustomobject]@{ Id = '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5'; Title = 'IIS Worker Reading ASP.NET Web Administration Page From WinSxS'; Cve = 'CVE-2026-142748'; Source = 'Hayabusa, SigmaHQ #6747'; Needs = 'FileSystem' }
     [pscustomobject]@{ Id = '8a02565f-8de3-49f1-a0cf-9e10a797632e'; Title = 'ASP.NET Auto-Generated Machine Key Registry Access'; Cve = 'CVE-2026-142748'; Source = 'Hayabusa, SigmaHQ #6750'; Needs = 'Registry' }
-    [pscustomobject]@{ Id = 'kumade-sigma-scan-nemesiis'; Title = 'NemesIIS request rules'; Cve = 'CVE-2026-142748'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'UriStem', 'UriQuery') }
+    [pscustomobject]@{ Id = 'kumade-sigma-scan-nemesiis'; Title = 'NemesIIS request rules'; Cve = 'CVE-2026-142748'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'UriStem', 'UriQuery', 'HttpStatus', 'TimeTaken', 'UserAgent') }
     [pscustomobject]@{ Id = 'kumade-sigma-scan-iis2bleed'; Title = 'IIS2Bleed request rules and correlation'; Cve = 'CVE-2026-145705'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'HttpStatus', 'HttpSubStatus', 'Win32Status') }
+    # The access bypass rules pair a refusal with a later 200 on another spelling of the page, from the same
+    # client and without a signed-in user, so they need cs-username as well as the request fields.
+    [pscustomobject]@{ Id = 'kumade-sigma-scan-cve-2026-105519'; Title = 'IIS access bypass request rules and correlation'; Cve = 'CVE-2026-105519'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'UriQuery', 'HttpStatus', 'UserName') }
 )
 
 function Initialize-WelaIisNative {
@@ -3115,8 +3121,9 @@ switch ($Cmd.ToLower()) {
             Write-Host "(CVE-2026-145705) detections need on an IIS server:"
             Write-Host "  - Hayabusa Security 4663 rules: File System and Registry success auditing, plus audit"
             Write-Host "    entries (SACLs) on the ASP.NET AutoGenKeys keys and the WinSxS aspnet_webadmin default.aspx files."
-            Write-Host "  - Kumade sigma-scan rules: IIS W3C log fields (date, time, c-ip, cs-uri-stem, cs-uri-query,"
-            Write-Host "    sc-status, sc-substatus, sc-win32-status) and logging of every request."
+            Write-Host "  - Kumade sigma-scan rules for NemesIIS, IIS2Bleed and the IIS access bypass (CVE-2026-105519):"
+            Write-Host "    IIS W3C log fields (date, time, c-ip, cs-method, cs-uri-stem, cs-uri-query, cs-username,"
+            Write-Host "    cs(User-Agent), sc-status, sc-substatus, sc-win32-status, time-taken) and logging of every request."
             Write-Host ""
             Write-Host "Usage: ./WELA.ps1 iis-auditing [-IisAuditAction Audit|Configure|ListBackups|Restore]"
             Write-Host "      [-IisAuditBackup <ID>] [-IisAuditControl AuditPolicy,Sacl,W3cLogging] [-Auto]"
