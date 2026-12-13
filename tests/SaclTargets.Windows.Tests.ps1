@@ -108,6 +108,60 @@ $second = Run 'repeat' $wela
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[OK\] HK' }).Count) 'A second run adds no registry audit entries.'
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[ERROR\]' }).Count) 'A second run reports no errors.'
 
+# Exercise the public read-only command and both CSVs. A protected object may
+# legitimately yield exit 1. It must still be reported as Unknown, never as covered.
+$beforeControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
+$beforeMounts = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like 'WELA_*' })
+$check = & $engine -NoLogo -NoProfile -NonInteractive -File $wela sacl-auditing -OutType csv 2>&1 | Out-String
+$checkExit = $LASTEXITCODE
+$check | Set-Content -LiteralPath (Join-Path $root 'sacl-auditing.txt') -Encoding UTF8
+Assert ($check -match 'SACL reports saved' -and $check -notmatch '\[ERROR\]') "Verification produces reports: $check"
+$targetRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Targets.csv'))
+$ruleRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Rules.csv'))
+$blocked = @($targetRows | Where-Object Sacl -eq 'Unknown')
+Assert ($checkExit -eq [int]($blocked.Count -gt 0)) 'The exit code distinguishes blocked inspection from missing entries.'
+$afterControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
+$afterMounts = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like 'WELA_*' })
+Assert (($beforeControl -join ',') -eq ($afterControl -join ',') -and ($beforeMounts -join ',') -eq ($afterMounts -join ',')) 'Inspection leaves the Control SACL and mounted hives unchanged.'
+foreach ($k in $mustStayAbsent) { Assert (-not (Exists $k)) "Verification did not create $k." }
+$netsh = @($targetRows | Where-Object Key -eq 'HKLM:\SOFTWARE\Microsoft\Netsh')
+Assert ($netsh.Count -eq 1 -and $netsh[0].Sacl -eq 'Present' -and $netsh[0].Policy -eq 'Success') 'A verified Netsh target has both policy and SACL.'
+Assert (@($ruleRows | Where-Object { $_.Title -like '*Netsh*' -and $_.SaclStatus -eq 'Ready' }).Count -gt 0) 'The verified key reaches the rule report.'
+Assert (@($targetRows | Where-Object { $_.Group -eq 'noisy' -and $_.Key -like '*\Services' -and $_.Sacl -eq 'Missing' }).Count -eq 1) 'Default configuration does not set high-volume service read auditing.'
+Assert (@($ruleRows | Where-Object { $_.Id -like 'd190940*' -and $_.SaclStatus -eq 'Missing' }).Count -eq 1) 'The read rule is not credited for service writes.'
+Write-Host "Read-only check: $($targetRows.Count) targets, $($ruleRows.Count) rules, $($blocked.Count) blocked reads."
+$ruleRows | Group-Object SaclStatus | Select-Object Count,Name | Format-Table | Out-String | Write-Host
+
+# The user-file code path must preserve access permissions and produce a real
+# Security 4663 for a benign read. No browser or user data is accessed.
+. $wela help 6>$null
+& {
+    $null = Enable-WelaPrivilege -Privileges 'SeSecurityPrivilege'
+    $probe = Join-Path $root 'read-test.txt'
+    Set-Content -LiteralPath $probe -Value 'probe'
+    $before = (Get-Acl -LiteralPath $probe).Sddl
+    $fixture = [pscustomobject]@{ files = @([pscustomobject]@{ path = $probe; inherit = $false; rights = @('ReadData'); note = 'Read probe' }) }
+    $objects = @(Get-WelaSaclObjects (Get-WelaSaclDefinitions $fixture))
+    Assert ($objects.Count -eq 1 -and -not $objects[0].Status) 'A local regular file can be inspected.'
+    Set-WelaSaclFiles $objects
+    $acl = (Get-WelaIisSaclChange $objects[0])
+    Assert ($acl.Before -and $acl.Before -ceq $acl.After) 'The file audit entry is idempotent.'
+    Assert ((Get-Acl -LiteralPath $probe).Sddl -eq $before) 'The owner, group and DACL remain unchanged.'
+    $start = (Get-Date).AddSeconds(-2)
+    $null = [IO.File]::ReadAllText($probe)
+    $until = (Get-Date).AddSeconds(30)
+    do {
+        Start-Sleep -Seconds 1
+        $reads = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4663; StartTime = $start } -ErrorAction SilentlyContinue | Where-Object {
+            $x = [xml]$_.ToXml()
+            $fields = @{}
+            foreach ($d in $x.Event.EventData.Data) { $fields[$d.Name] = [string]$d.'#text' }
+            $fields.ObjectName -eq $probe -and ([int]$fields.AccessMask -band 1)
+        })
+    } while (-not $reads.Count -and (Get-Date) -lt $until)
+    Assert ($reads.Count -gt 0) 'The read probe generated Security 4663 with FILE_READ_DATA.'
+}
+
 $summary = foreach ($label in 'configure', 'repeat') {
     $text = Get-Content -Raw -LiteralPath (Join-Path $root "$label.txt")
     [pscustomobject]@{ Run = $label; OK = ([regex]::Matches($text, '(?m)^\[OK\]')).Count; Skipped = ([regex]::Matches($text, '(?m)^\[SKIPPED\]')).Count; Errors = ([regex]::Matches($text, '(?m)^\[ERROR\]')).Count }

@@ -14,6 +14,7 @@ function Assert-Equal($Actual, $Expected, [string]$Message) {
     if ($Actual -cne $Expected) { throw "$Message. Expected '$Expected', got '$Actual'." }
     $script:assertions++
 }
+function Get-WelaSaclRules { param($Rules) } # These fixtures have no object access rules.
 function TestAdministrator { return $true }
 function CollectAuditpol { param([switch]$UseCached) return $true }
 function GetAuditpol { return @{} }

@@ -1,0 +1,111 @@
+# Load the command as help only. No host reads or writes, including on Windows.
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../WELA.ps1') help 6>$null
+$script:assertions = 0
+function Assert($Value, [string]$Message) {
+    if (-not $Value) { throw "FAILED: $Message" }
+    $script:assertions++
+}
+function Ace([int]$Mask, [int]$Flags, [string]$Sid = 'S-1-1-0', [bool]$Ordinary = $true) {
+    [pscustomobject]@{ Mask = $Mask; Flags = $Flags; Sid = $Sid; Ordinary = $Ordinary }
+}
+Assert ((Get-WelaIisSaclMask @() 64) -eq 0) 'An empty SACL provides no rights.'
+Assert ((Get-WelaIisSaclMask @((Ace 2 128)) 64) -eq 0) 'A failure entry does not cover a successful operation.'
+Assert ((Get-WelaIisSaclMask @((Ace 2 64)) 192) -eq 0) 'Configuration checks both success and failure.'
+Assert ((Get-WelaIisSaclMask @((Ace 2 64),(Ace 2 128)) 192) -eq 2) 'Separate outcomes can cover the same right.'
+Assert ((Get-WelaIisSaclMask @((Ace 2 83),(Ace 4 67)) 67) -eq 6) 'Split and inherited directory rights combine.'
+Assert ((Get-WelaIisSaclMask @((Ace 2 66),(Ace 4 65)) 67) -eq 0) 'Directory and object inheritance are independent.'
+Assert ((Get-WelaIisSaclMask @((Ace 2 70)) 66) -eq 0) 'NoPropagate cannot cover a full subtree.'
+Assert ((Get-WelaIisSaclMask @((Ace 2 66)) 70) -eq 2) 'Full inheritance covers immediate children.'
+Assert ((Get-WelaIisSaclMask @((Ace 2 74)) 66) -eq 0) 'InheritOnly does not cover the object itself.'
+Assert ((Get-WelaIisSaclMask @((Ace 2 74),(Ace 2 64)) 66) -eq 2) 'Separate object and child ACEs can cover both.'
+Assert ((Get-WelaIisSaclMask @((Ace 2 64 'S-1-5-18'),(Ace 2 64 'S-1-1-0' $false)) 64) -eq 0) 'Specific principals and conditional ACEs cannot certify Everyone.'
+
+$cfg = Get-Content $SaclTargetsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$standard = @(Get-WelaSaclDefinitions $cfg)
+$optional = @(Get-WelaSaclDefinitions $cfg -IncludeNoisy)
+$all = @(Get-WelaSaclDefinitions $cfg -IncludeNoisy -Inspect)
+$rules = @(Get-WelaSaclRules (Get-Content $SecurityRulesPath -Raw -Encoding UTF8 | ConvertFrom-Json))
+$map = @(Import-Csv $SaclRulesPath -Encoding UTF8)
+Assert ($standard.Count -gt 250 -and $optional.Count -gt $standard.Count -and $all.Count -gt $optional.Count) 'Optional and audit-only groups are disjoint.'
+Assert (-not @($standard | Where-Object Group -ne 'default').Count) 'No high-volume read targets by default.'
+Assert (-not @($optional | Where-Object Group -eq 'check').Count) 'Read-only descendant probes never become configuration targets.'
+Assert (-not @($all | Where-Object { $_.Group -ne 'default' -and $_.Provision }).Count) 'New groups never provision absent objects.'
+Assert (-not @($all | Group-Object Key | Where-Object Count -gt 1).Count) 'No duplicate object keys within a group.'
+Assert (@($optional | Where-Object { $_.Group -eq 'noisy' -and $_.Path -like '*\Services' -and $_.Mask -eq 0x20000 }).Count -eq 1) 'Service reads explicitly audit READ_CONTROL.'
+Assert (@($standard | Where-Object { $_.Path -like '*\ScreenConnect\App_Extensions' -and $_.Mask -eq 6 }).Count -eq 2) 'Both extension folders cover WriteData and AppendData.'
+Assert (@($optional | Where-Object { $_.Path -like '*\Default\Login Data' -and $_.Group -eq 'noisy' }).Count -eq 3) 'Chromium logins are opt-in.'
+Assert (@($standard | Where-Object { $_.Path -like '*\TaskCache*' -or $_.Path -like '*\User Shell Folders' }).Count -eq 0) 'Task cache and shell-folder activity are opt-in.'
+$profile = [pscustomobject]@{ Sid = 'S-1-5-21-1234'; Path = 'C:\Users\Example'; Loaded = $false }
+$userKey = $all | Where-Object { $_.Key -eq 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' }
+$offline = Get-WelaSaclObjects $userKey $profile
+Assert ($offline.Status -eq 'Offline') 'Verification skips unloaded hives.'
+$loaded = Get-WelaSaclObjects $userKey $profile $profile.Sid
+Assert ($loaded.NativeName -eq 'USERS\S-1-5-21-1234\Software\Microsoft\Windows\CurrentVersion\Run') 'Loaded hives use the correct per-user registry view.'
+foreach ($unsafe in '\\server\share\profile','C:\folder\..\parent','C:\file:ads') {
+    $blocked = $false
+    try { $null = Test-WelaLocalSaclPath $unsafe } catch { $blocked = $true }
+    Assert $blocked "Nonlocal and ambiguous file targets are rejected ($unsafe)."
+}
+$policies = @{ Registry = 'Success'; FileSystem = 'Success'; DetailedFileShare = 'Off' }
+# A successful target snapshot, with no native I/O.
+$observed = @($all | ForEach-Object {
+    [pscustomobject]@{ Key = $_.Key; Kind = $_.Kind; Object = $_.Path; Sacl = 'Present'; Policy = 'Success'; SuccessMask = $_.Mask }
+})
+$observed += @(
+    [pscustomobject]@{ Key = 'iis:AutoGenKeys'; Kind = 'Registry'; Sacl = 'Present'; Policy = 'Success'; SuccessMask = 9 }
+    [pscustomobject]@{ Key = 'iis:WebAdmin'; Kind = 'FileSystem'; Sacl = 'Present'; Policy = 'Success'; SuccessMask = 1 }
+)
+$results = @(Get-WelaSaclRuleResults $rules $observed $policies $map)
+Assert ($results.Count -eq $rules.Count -and $rules.Count -ge 313) 'Every candidate rule has a result.'
+foreach ($row in $results) {
+    # Newly downloaded rules are explicitly Unmapped until reviewed.
+    if ($row.SaclStatus -eq 'Unmapped') { continue }
+    Assert ($row.SaclStatus -in 'Ready','Partial','ManualReview') "No stale path or insufficient mask in $($row.Id)."
+    Assert ($row.SaclStatus -eq 'Ready' -or $row.SaclReason) "A coverage gap has an explanation for $($row.Title)."
+    Assert ($row.Unverified -eq 0) "Every reviewed root is in the catalog for $($row.Title)."
+}
+Assert (@($results | Where-Object SaclStatus -eq 'Ready').Count -ge 200) 'Positive controls cover the reviewed catalog.'
+Assert (@($results | Where-Object { $_.Id -like '7619b71*' -and $_.SaclStatus -eq 'Partial' }).Count -eq 1) 'Browser coverage is deliberately limited.'
+$service = $rules | Where-Object id -like 'd190940*'
+$serviceMap = $map | Where-Object Id -eq $service.id
+$serviceObject = $observed | Where-Object Key -eq $serviceMap.Targets
+function ServiceState {
+    (Get-WelaSaclRuleResults $service $serviceObject $policies $serviceMap).SaclStatus
+}
+Assert ((ServiceState) -eq 'Ready') 'Service read access requires READ_CONTROL.'
+$serviceObject.SuccessMask = 2
+Assert ((ServiceState) -eq 'Missing') 'Registry writes alone do not cover service reads.'
+$serviceObject.SuccessMask = 0x20000
+$serviceObject.Policy = 'FailureOnly'
+Assert ((ServiceState) -eq 'PolicyDisabled') 'File System success cannot rescue registry failure-only auditing.'
+$serviceObject.Policy = 'Success'
+foreach ($case in 'Absent','Unknown','Offline') {
+    $serviceObject.Sacl = $case
+    $expected = if ($case -eq 'Absent') { 'Absent' } else { 'Unknown' }
+    Assert ((ServiceState) -eq $expected) "Correct state for $case."
+}
+$serviceObject.Sacl = 'Present'
+$serviceObject = @($serviceObject, [pscustomobject]@{ Key = $serviceMap.Targets; Sacl = 'Offline'; Object = 'Unloaded fixture' })
+Assert ((ServiceState) -eq 'Partial') 'One checked profile does not prove coverage for another.'
+$blue = $rules | Where-Object id -like '21ead34*'
+$blueMap = $map | Where-Object Id -eq $blue.id
+Assert ((Get-WelaSaclRuleResults $blue @() $policies $blueMap).SaclStatus -eq 'ManualReview') 'No file or share evidence is assumed.'
+$policies.DetailedFileShare = 'Success'
+Assert ((Get-WelaSaclRuleResults $blue @() $policies $blueMap).SaclStatus -eq 'Alternative') 'The independent 5145 selection remains usable.'
+Assert ((Get-WelaSaclRuleResults $service @() $policies @()).SaclStatus -eq 'Unmapped') 'An unreviewed rule is never presumed covered.'
+$cached = Get-WelaSaclReport $rules -UseCached
+Assert (@($cached.Rules | Where-Object SaclStatus -ne 'Unknown').Count -eq 0) 'Cached mode never inspects or credits live SACLs.'
+function Read-WelaIisSaclAces {
+    param($Target)
+    if ($Target.Key -eq 'absent') { throw [ComponentModel.Win32Exception]::new(2) }
+    if ($Target.Key -eq 'blocked') { throw [ComponentModel.Win32Exception]::new(5) }
+    Ace 2 66
+}
+$objects = @('absent','blocked','present' | ForEach-Object {
+    [pscustomobject]@{ Key = $_; Flags = 194; Mask = 2; Kind = 'Registry' }
+})
+$rows = @(Read-WelaSaclObjects $objects $policies)
+Assert ($rows[0].Sacl -eq 'Absent' -and $rows[1].Sacl -eq 'Unknown') 'File-not-found and access-denied are distinct without parsing localized errors.'
+Assert ($rows[2].Sacl -eq 'Present' -and $rows[2].SuccessMask -eq 2 -and $rows[2].FailureMask -eq 0) 'A success-only entry covers 4657.'
+[Console]::WriteLine("PASS: $script:assertions SACL coverage assertions.")
