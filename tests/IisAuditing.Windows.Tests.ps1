@@ -76,7 +76,7 @@ $profilePool = 'WelaProfilePool'
 $profileDir = Join-Path $env:SystemDrive 'inetpub\welaprofile'
 $null = New-Item -ItemType Directory -Force -Path $profileDir
 Set-Content -LiteralPath (Join-Path $profileDir 'key.aspx') -Encoding ASCII -Value '<%@ Page Language="C#" %><%= System.Web.Security.MachineKey.Protect(new byte[] { 1 }, "wela").Length %>'
-$null = Native $appcmd @('add', 'apppool', "/name:$profilePool", '/processModel.loadUserProfile:true', '/processModel.idleTimeout:00:00:00')
+$null = Native $appcmd @('add', 'apppool', "/name:$profilePool", '/managedRuntimeVersion:v4.0', '/processModel.loadUserProfile:true', '/processModel.idleTimeout:00:00:00')
 $null = Native $appcmd @('add', 'app', '/site.name:Default Web Site', '/path:/welaprofile', "/physicalPath:$profileDir", "/applicationPool:$profilePool")
 $profileSid = ([Security.Principal.NTAccount]::new("IIS APPPOOL\$profilePool")).Translate([Security.Principal.SecurityIdentifier]).Value
 $profileTarget = "USERS\$profileSid\Software\Microsoft\ASP.NET"
@@ -91,6 +91,33 @@ function StartProfilePool {
     } while ((Get-Date) -lt $deadline)
     throw "IIS did not load the profile of $profilePool with ASP.NET keys."
 }
+function StopProfilePool {
+    $null = Native $appcmd @('stop', 'apppool', "/apppool.name:$profilePool")
+    $deadline = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $deadline -and (ProfileLoaded)) { Start-Sleep -Seconds 3 }
+}
+function SetFixtureRuntime([string]$Runtime) {
+    $manager = New-WelaIisServerManager
+    try {
+        $manager.ApplicationPools[$profilePool].ManagedRuntimeVersion = $Runtime
+        $manager.CommitChanges()
+    } finally { $manager.Dispose() }
+}
+
+# Reuse a real registered profile so the old check would block this audit.
+# Complete this scenario before the backup and restore assertions below.
+StartProfilePool
+StopProfilePool
+if (-not (ProfileLoaded)) {
+    Assert (Test-WelaIisRegisteredProfile $profileSid) 'The idle test identity has a registered profile.'
+    try {
+        SetFixtureRuntime ''
+        $native = Public 'audit-no-managed-code' @()
+        Assert ($native.ExitCode -eq 0 -and -not $native.Output.Contains($profileSid) -and $native.Output -notmatch '\[NOT LOADED\]') "A No Managed Code pool should not block audit: $($native.Output)"
+        Assert (-not (ProfileLoaded)) 'The native pool profile stayed unloaded.'
+    } finally { SetFixtureRuntime 'v4.0' }
+} else { Write-Host "SKIP: the test profile remained loaded." }
+$null = Native $appcmd @('start', 'apppool', "/apppool.name:$profilePool")
 StartProfilePool
 function SiteDefaultFlags { ConvertTo-WelaIisFlagList ([xml](Native $appcmd @('list', 'config', '-section:system.applicationHost/sites', '/config:*', '/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('logExtFileFlags') }
 $originalHost = [IO.File]::ReadAllBytes($apphost)
@@ -213,9 +240,7 @@ try {
     Save 'evidence.json' @{ FileEvents = $fileEvents; KeyEvents = $(if ($autogen.Count) { $keyEvents }); ProfileEvents = $profileEvents;LogHeader = $header; LogLines = @($lines | Where-Object { $_ -match 'wela~1' }); AutoGenKeys = $autogen.Count }
 
     # A pool profile that is not loaded is reported, and a restore that needs it changes nothing.
-    $null = Native $appcmd @('stop', 'apppool', "/apppool.name:$profilePool")
-    $deadline = (Get-Date).AddSeconds(90)
-    while ((Get-Date) -lt $deadline -and (ProfileLoaded)) { Start-Sleep -Seconds 3 }
+    StopProfilePool
     if (-not (ProfileLoaded)) {
         $row = @((Get-WelaIisSaclPlan).Targets | Where-Object NativeName -eq $profileTarget)
         Assert ($row.Count -eq 1 -and $row[0].Status -eq 'NotLoaded') "A pool profile that is not loaded is reported: $(@($row | ForEach-Object Status) -join ',')"

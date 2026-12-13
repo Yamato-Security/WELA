@@ -115,9 +115,12 @@ arguments before checking the host. Use `Audit` to preview the settings. WELA do
 
   When [`loadUserProfile`](https://learn.microsoft.com/en-us/iis/configuration/system.applicationhost/applicationpools/add/processmodel/) is enabled,
   ASP.NET can store the key under `HKU\<account SID>\Software\Microsoft\ASP.NET\<version>`.
-  WELA reads the effective IIS pool identities, including custom and built-in service accounts.
-  It checks each SID once, even when pools share an account. An old `HKLM` key does not exclude
-  the profile. WELA checks value names such as `AutoGenKeyV4` without reading the key material.
+  For this classic ASP.NET check, WELA skips pools set to **No Managed Code**
+  (empty `managedRuntimeVersion`). An idle pool with that setting does not require a loaded
+  profile. If a managed pool shares the same account, WELA still checks that account.
+  WELA checks each SID once, including custom and built-in service accounts.
+  An old `HKLM` key does not exclude the profile. WELA checks value names such as `AutoGenKeyV4`
+  without reading the key material.
   If a version subkey contains a matching name, WELA audits the existing `Software\Microsoft\ASP.NET`
   parent and its subkeys.
 
@@ -240,8 +243,10 @@ again after configuration.
 
 `Audit` and `Configure` exit with `0` when IIS is absent. Invalid arguments produce exit code `1`.
 
-**Interpreting `[READY]`.** WELA verifies logging prerequisites. Security 4663 identifies the key,
-without naming the value read. A profile read has an `ObjectName` such as
+**Interpreting `[READY]`.** WELA verifies logging prerequisites. To validate a registry read,
+check Security 4663 for `ObjectType` = `Key` and `AccessList` containing `%%4432` (query value)
+or `%%4435` (enumerate subkeys). The event identifies the key without naming the value read.
+A profile read has an `ObjectName` such as
 `\REGISTRY\USER\<SID>\Software\Microsoft\ASP.NET\4.0.30319.0`. A Hayabusa rule that requires
 `AutoGenKey` in `ObjectName` will miss that event. Check the registry path and the process
 in the event when validating detection coverage. Audit entries on WinSxS files can be replaced when

@@ -2030,6 +2030,9 @@ function Get-WelaIisProfileAutoGenKeys {
             $sid = $null
             $account = "IIS APPPOOL\$($pool.Name)"
             try {
+                # An empty effective runtime means No Managed Code. Skip it before
+                # deduplicating SIDs, since a classic ASP.NET pool can share the account.
+                if ($pool.ManagedRuntimeVersion -ceq '') { continue }
                 $model = $pool.ProcessModel
                 if ($null -eq $model.LoadUserProfile) { throw 'Missing profile setting.' }
                 if (-not $model.LoadUserProfile) { continue }

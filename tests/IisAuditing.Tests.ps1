@@ -87,8 +87,8 @@ function New-WelaIisServerManager {
     $m | Add-Member ScriptMethod Dispose { $script:disposed++ }
     $m
 }
-function Pool([string]$Name, [string]$Identity = 'ApplicationPoolIdentity', [string]$Account = '', [bool]$Load = $true) {
-    [pscustomobject]@{ Name = $Name; ProcessModel = [pscustomobject]@{ LoadUserProfile = $Load; IdentityType = $Identity; UserName = $Account } }
+function Pool([string]$Name, [string]$Identity = 'ApplicationPoolIdentity', [string]$Account = '', [bool]$Load = $true, [string]$Runtime = 'v4.0') {
+    [pscustomobject]@{ Name = $Name; ManagedRuntimeVersion = $Runtime; ProcessModel = [pscustomobject]@{ LoadUserProfile = $Load; IdentityType = $Identity; UserName = $Account } }
 }
 function Resolve-WelaIisAccountSid {
     param($Account)
@@ -613,7 +613,8 @@ Assert ($script:writes[$before] -ceq "sacl:${profileKey}:9:66" -and $script:writ
 $before = $script:writes.Count
 Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes.Count -eq $before -and (Printed 'is not loaded or the backup target is invalid')) 'Restore does not guess the state of a profile that is not loaded.'
 $script:profiles[0].Loaded = $true
-Assert ((Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes.Count -eq $before) 'With the profile loaded again, a repeat Restore is a no-op.'
+$script:pools = @((Pool 'Shop' -Runtime ''))
+Assert ((Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes.Count -eq $before) 'A saved profile still resolves after switching the pool to No Managed Code.'
 
 Reset
 $script:profiles = @([pscustomobject]@{ Sid = $profileSid; Account = 'IIS APPPOOL\Shop'; Loaded = $false })
@@ -626,11 +627,31 @@ Assert ($r.Errors -ge 1 -and (Row $r $row.Display).Status -ceq 'Blocked' -and $s
 $offline = @(Get-WelaIisSaclTargets | Where-Object NativeName -ceq $profileKey)
 Assert ($offline.Count -eq 1 -and $offline[0].Status -ceq 'Offline' -and $offline[0].Detail -match 'not loaded') 'The read-only SACL inventory must get Offline, never Absent, without attempting a registry read.'
 
+# A profile belonging only to a No Managed Code pool must not block the
+# classic ASP.NET audit, even if the account has a registered, unloaded hive.
+Reset
+$script:pools = @((Pool 'Shop' -Runtime ''), (Pool 'Unresolved' -Runtime ''))
+$script:profiles = @([pscustomobject]@{ Sid = $profileSid; Loaded = $false })
+$a = Invoke-WelaIisAuditing -Action Audit
+Assert ($a.Errors -eq 0 -and -not (Printed '\[NOT LOADED\]') -and $a.Plan.Sacl.Targets.Count -eq 2) 'No Managed Code pools add no profile warning or account lookup failure.'
+$r = Configure
+Assert ($r.Errors -eq 0 -and $script:writes -contains "sacl:$($autogen):9:66" -and $script:writes -notcontains "sacl:$($profileKey):9:66" -and (Rule $r.Rules $machineKeyRule).State -eq 'Ready') 'Native pools do not block configuration or introduce profile changes.'
+$script:profiles[0].Loaded = $true
+Assert (@(Get-WelaIisSaclTargets).Count -eq 2 -and -not $script:opened.Count) 'An unrelated or stale ASP.NET key in a native-only account is out of scope.'
+$script:pools = @((Pool 'Shop' -Runtime 'v2.0'))
+Assert (@(Get-WelaIisSaclTargets | Where-Object NativeName -ceq $profileKey).Count -eq 1) 'A legacy managed runtime still participates.'
+$script:pools[0].ManagedRuntimeVersion = $null
+Assert (@(Get-WelaIisSaclTargets | Where-Object NativeName -ceq $profileKey).Count -eq 1) 'An unknown runtime is never silently treated as No Managed Code.'
+
 Reset
 $customSid = 'S-1-5-21-111-222-333-1021'
 $customKey = "USERS\$customSid\Software\Microsoft\ASP.NET"
 $script:userSids['EXAMPLE\SvcWeb'] = $customSid
-$script:pools = @((Pool 'A' SpecificUser 'EXAMPLE\SvcWeb'), (Pool 'B' SpecificUser 'EXAMPLE\SvcWeb'))
+$script:pools = @(
+    (Pool 'Native' SpecificUser 'EXAMPLE\SvcWeb' -Runtime ''),
+    (Pool 'A' SpecificUser 'EXAMPLE\SvcWeb'),
+    (Pool 'B' SpecificUser 'EXAMPLE\SvcWeb')
+)
 $script:profiles = @([pscustomobject]@{ Sid = $customSid; Loaded = $false })
 $a = Invoke-WelaIisAuditing
 $custom = @($a.Plan.Sacl.Targets | Where-Object NativeName -ceq $customKey)

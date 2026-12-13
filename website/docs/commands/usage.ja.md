@@ -68,7 +68,7 @@ Australian Signals Directorateの推奨設定を自動で適用する:
 - `AuditPolicy`: レガシーのカテゴリ監査ポリシーがサブカテゴリ監査ポリシーを上書きしないように`SCENoApplyLegacyAuditPolicy=1`を設定し、*ファイルシステム*と*レジストリ*の**成功**監査を有効にします。失敗監査は変更しません。各サブカテゴリの変更直前に優先設定を再確認し、サブカテゴリの設定が優先されることを確認できなければ、以降のポリシー変更を中止します。
 - `Sacl`: **既存の**`AutoGenKeys`キー(とそのサブキー)と、WinSxSの`aspnet_webadmin`の`default.aspx`ファイルに、`Everyone`の成功監査エントリを1つ追加します。書き込むのはSACLだけなので、TrustedInstallerが所有するWinSxSのファイルでも、所有者、DACL、既存の監査エントリはそのまま残ります。存在しないキーやファイルは作成せず、IISがないホストには監査エントリを追加しません。`AutoGenKeys`はASP.NETがアプリケーションプールを初めて起動した後に作成されるため、最初のASP.NETアプリケーションが動いた後にもう一度実行してください。
 
-  [`loadUserProfile`](https://learn.microsoft.com/ja-jp/iis/configuration/system.applicationhost/applicationpools/add/processmodel/)が有効な場合、ASP.NETは`HKU\<アカウントのSID>\Software\Microsoft\ASP.NET\<バージョン>`にマシンキーを保存することがあります。WELAはIISで実際に使用するアカウントを確認し、カスタムアカウントや組み込みサービスアカウントも対象にします。複数のプールで共有するSIDは1回だけ調べます。`HKLM`に以前のキーが残っていても、プロファイルを確認します。バージョン別のサブキーに`AutoGenKeyV4`などの値名があれば、既存の親キー`Software\Microsoft\ASP.NET`とそのサブキーを監査対象にします。マシンキーの値そのものは読み取りません。
+  [`loadUserProfile`](https://learn.microsoft.com/ja-jp/iis/configuration/system.applicationhost/applicationpools/add/processmodel/)が有効な場合、ASP.NETは`HKU\<アカウントのSID>\Software\Microsoft\ASP.NET\<バージョン>`にマシンキーを保存することがあります。従来のASP.NETのキーを確認する際は、**マネージド コードなし**（`managedRuntimeVersion`が空文字列）のプールを除外します。この設定のプールがアイドル状態でプロファイルが読み込まれていなくても、監査を妨げません。同じアカウントを.NET Frameworkのプールでも使用している場合は確認対象になります。カスタムアカウントや組み込みサービスアカウントを含め、SIDごとに1回だけ確認します。`HKLM`に以前のキーが残っていても、プロファイルを確認します。バージョン別のサブキーに`AutoGenKeyV4`などの値名があれば、既存の親キー`Software\Microsoft\ASP.NET`とそのサブキーを監査対象にします。マシンキーの値そのものは読み取りません。
 
   WELAはハイブを読み込みません。既存のプロファイルが`[NOT LOADED]`と表示された場合は、対象プールのASP.NETページにアクセスし、プールが稼働している間にもう一度実行してください。設定済みの監査エントリはアンロード後も残ります。アカウントを特定できない場合やプロファイルを読み取れない場合は`[UNKNOWN]`と表示し、他の対象の確認を続けます。プロファイルがまだ作成されていない場合は、監査するキーもありません。
 - `W3cLogging`: `appcmd.exe`を使い、サイトの既定値(セントラルW3Cモードの場合はセントラルW3Cログ)と、独自のログ設定を持つサイトに不足しているフィールドを追加し、W3C形式でファイルに書き出すようにします。また、サーバーと、それを上書きしているアプリケーションに`dontLog=false`と`selectiveLogging=LogAll`を設定します。既存のフィールドの順序は変わりません。
@@ -145,7 +145,7 @@ Application request logging:
 
 IIS未インストール時、`Audit`と`Configure`の終了コードは`0`です。引数が無効な場合の終了コードは`1`です。
 
-**`[READY]`はログを記録する前提条件が整ったことを示します。** Security 4663にはレジストリキーが記録されますが、読み取った値の名前は記録されません。プロファイル内のキーでは、`ObjectName`が`\REGISTRY\USER\<SID>\Software\Microsoft\ASP.NET\4.0.30319.0`のようになります。`ObjectName`に`AutoGenKey`が含まれることを条件とするHayabusaルールは、このイベントに一致しません。検知を検証する際は、イベントのパスとプロセスも確認してください。WinSxSのファイルの監査エントリはWindowsが.NETコンポーネントを更新したときに置き換えられることがあるため、更新後に`iis-auditing`をもう一度実行してください。
+**`[READY]`はログを記録する前提条件が整ったことを示します。** レジストリの読み取りを確認するには、Security 4663で`ObjectType`が`Key`であり、`AccessList`に`%%4432`（値の照会）または`%%4435`（サブキーの列挙）が含まれるかを確認します。レジストリキーは記録されますが、読み取った値の名前は記録されません。プロファイル内のキーでは、`ObjectName`が`\REGISTRY\USER\<SID>\Software\Microsoft\ASP.NET\4.0.30319.0`のようになります。`ObjectName`に`AutoGenKey`が含まれることを条件とするHayabusaルールは、このイベントに一致しません。検知を検証する際は、イベントのパスとプロセスも確認してください。WinSxSのファイルの監査エントリはWindowsが.NETコンポーネントを更新したときに置き換えられることがあるため、更新後に`iis-auditing`をもう一度実行してください。
 
 #### `iis-auditing` command examples
 不足している設定を確認する:
