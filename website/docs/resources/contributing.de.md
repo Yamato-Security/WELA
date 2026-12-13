@@ -1,5 +1,7 @@
 # Mitwirken & Support
 
+[Lizenzvereinbarung für Mitwirkende (CLA)](https://github.com/Yamato-Security/WELA/blob/main/CONTRIBUTING.md#how-to-sign)
+
 ## Beiträge
 
 Wir würden uns über jede Form von Beitrag freuen.

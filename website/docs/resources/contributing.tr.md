@@ -1,5 +1,7 @@
 # Katkıda Bulunma ve Destek
 
+[Katkıda bulunanlar için lisans sözleşmesi (CLA)](https://github.com/Yamato-Security/WELA/blob/main/CONTRIBUTING.md#how-to-sign)
+
 ## Katkılar
 
 Her türlü katkıyı memnuniyetle karşılarız.

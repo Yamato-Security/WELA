@@ -1,5 +1,7 @@
 # Contribuições e Suporte
 
+[Contrato de licença do colaborador (CLA)](https://github.com/Yamato-Security/WELA/blob/main/CONTRIBUTING.md#how-to-sign)
+
 ## Contribuições
 
 Adoraríamos qualquer forma de contribuição.
