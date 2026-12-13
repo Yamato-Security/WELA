@@ -259,6 +259,10 @@ try {
     $configuredHash = (Get-FileHash -LiteralPath $apphost).Hash
     $protectedPath = Join-Path $store "$id.before"
     $good = [IO.File]::ReadAllBytes($protectedPath)
+    # Older IIS backups and the new command share a format and purpose string.
+    $legacySalt = [Text.Encoding]::UTF8.GetBytes("WELA.iis-auditing.v1.$id.before")
+    $legacyJson = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($good, $legacySalt, 'LocalMachine'))
+    Assert ((ConvertFrom-Json -InputObject $legacyJson).Id -ceq $id) 'Existing IIS backup format is preserved.'
     try {
         $bad = $good.Clone()
         $bad[$bad.Length - 1] = $bad[$bad.Length - 1] -bxor 1

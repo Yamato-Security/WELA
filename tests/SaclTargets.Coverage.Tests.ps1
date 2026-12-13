@@ -6,6 +6,84 @@ function Assert($Value, [string]$Message) {
     if (-not $Value) { throw "FAILED: $Message" }
     $script:assertions++
 }
+# Backup and restore guards. Use in-memory policy and SACL images so these
+# cases can run without a Windows host or any actual changes.
+& {
+    $id = (New-WelaSaclBackup).Id
+    Assert ($id -cmatch $WelaSaclBackupPattern -and $id -cnotmatch $WelaIisBackupPattern) 'Backup IDs cannot cross the IIS and SACL commands.'
+    $key = 'MACHINE\SOFTWARE\Microsoft\Netsh'
+    $target = [pscustomobject]@{ NativeName=$key; NativeType=4; Kind='Registry'; Display='Netsh' }
+    $data = @{
+        Answer = ''; Mutate = $false; Silent = $false; Policy = 3; Acl = 'new'; Writes = @(); Reads = 0
+        Saved = [pscustomobject]@{ Complete=$true; Items=@(
+            [pscustomobject]@{ Group='AuditPolicy'; Key='Registry'; Before=2; After=3 }
+            [pscustomobject]@{ Group='Sacl'; Key=$key; Before='old'; After='middle' }
+            [pscustomobject]@{ Group='Sacl'; Key=$key; Before='middle'; After='new' }
+        ) }
+    }
+    function Enable-WelaPrivilege { @{ SeSecurityPrivilege=$true } }
+    function Read-WelaSaclBackup { $data.Saved }
+    function Get-WelaSaclObjects { $target }
+    function Get-WelaExplicitSaclImage($Image) { $Image }
+    function ConvertTo-WelaIisSaclImage($Acl) { $Acl }
+    function Merge-WelaSaclImage($Original, $Current) { $Original }
+    function Read-WelaIisRawSacl { $data.Reads++; $data.Acl }
+    function Get-WelaIisAuditPolicyMask { $data.Reads++; $data.Policy }
+    function Set-WelaIisSaclImage($Object, $New) {
+        $data.Writes += 'Sacl'
+        if (-not $data.Silent) { $data.Acl = $New }
+    }
+    function Set-WelaSaclPolicyMask($Name, $Mask) { $data.Writes += 'Policy'; $data.Policy = $Mask }
+    function Read-Host {
+        if ($data.Mutate) { $data.Policy = 1 }
+        $data.Answer
+    }
+    function Refuses([string]$Pattern, [switch]$Prompt) {
+        try { Restore-WelaSaclBackup $id -Auto:(-not $Prompt) 6>$null }
+        catch { return ($_.Exception.Message -match $Pattern) }
+        return $false
+    }
+
+    $data.Saved.Complete = $false
+    Assert ((Refuses 'interactive review') -and -not $data.Reads) 'An interrupted backup must never be restored unattended.'
+    $data.Saved.Complete = $true
+    Restore-WelaSaclBackup $id 6>$null
+    Assert (-not $data.Writes.Count -and $data.Reads -eq 2) 'Enter declines the restore, with one check per distinct setting.'
+    $data.Answer = 'y'
+    $data.Mutate = $true
+    Assert ((Refuses 'post-change state' -Prompt) -and -not $data.Writes.Count) 'Confirmation-time drift blocks all writes.'
+    $data.Policy = 3
+    $data.Mutate = $false
+    $data.Acl = 'unrelated'
+    Assert ((Refuses 'post-change state') -and -not $data.Writes.Count) 'Later SACL edits block policy rollback too.'
+    $data.Acl = 'new'
+    $data.Silent = $true
+    Assert ((Refuses 'verification failed') -and ($data.Writes -join ',') -eq 'Sacl') 'A silent write failure stops before changing policy.'
+    $data.Writes = @()
+    $data.Silent = $false
+    Restore-WelaSaclBackup $id 6>$null
+    Assert ($data.Acl -ceq 'old' -and $data.Policy -eq 2 -and ($data.Writes -join ',') -eq 'Sacl,Policy') 'Restore collapses multiple writes to the original and restores policy last.'
+    Restore-WelaSaclBackup $id -Auto 6>$null
+    Assert ($data.Writes.Count -eq 2) 'A second restore makes no changes.'
+    $data.Saved.Items[1].Key = 'MACHINE\SOFTWARE\Unrecognized'
+    Assert ((Refuses 'unrecognized audit target') -and $data.Writes.Count -eq 2) 'A backup cannot authorize writes outside the trusted catalog.'
+    $data.Policy = 3
+    Restore-WelaSaclBackup $id -Auto -Control AuditPolicy 6>$null
+    Assert ($data.Policy -eq 2 -and $data.Writes.Count -eq 3) 'Policy-only restore does not need the SACL catalog or profiles.'
+    $data.Saved.Items[0].Key = 'DetailedFileShare'
+    Assert (Refuses 'Invalid SACL audit policy') 'A policy checked by audit-sacl is not necessarily writable.'
+
+    $data.Writes = @()
+    $journal = New-WelaSaclBackup
+    function Write-WelaSaclRecord { throw 'disk full' }
+    $rejected = $false
+    try { Enable-WelaSaclPolicies $journal 6>$null } catch { $rejected = $_.Exception.Message -match 'disk full' }
+    Assert ($rejected -and -not $data.Writes.Count) 'Backup failure prevents an unprotected policy write.'
+    $rejected = $false
+    try { Set-WelaBackedUpSacl $journal $target @{ Before = 'old'; After = 'new' } } catch { $rejected = $_.Exception.Message -match 'disk full' }
+    Assert ($rejected -and -not $data.Writes.Count) 'Backup failure prevents an unprotected SACL write.'
+}
+
 function Ace([int]$Mask, [int]$Flags, [string]$Sid = 'S-1-1-0', [bool]$Ordinary = $true) {
     [pscustomobject]@{ Mask = $Mask; Flags = $Flags; Sid = $Sid; Ordinary = $Ordinary }
 }

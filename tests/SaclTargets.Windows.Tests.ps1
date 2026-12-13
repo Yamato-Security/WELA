@@ -175,6 +175,7 @@ foreach ($name in 'WdFilter','WdNisSvc') {
         Assert ($first -match '\[WARN\] [^\r\n]+\\\*\\Parameters : [^\r\n]+[1-9]\d* protected') 'A protected target is included in a warning summary.'
     }
 }
+$idsBeforeRepeat = RunBackup 'list-pre-repeat' $wela @('-Action','ListBackups')
 $second = Run 'repeat' $wela -Migrate
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[OK\] HK' }).Count) 'A second run adds no registry audit entries.'
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[ERROR\]' }).Count) 'A second run reports no errors.'
@@ -184,6 +185,7 @@ Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[ERROR\]' })
 $beforeControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
 $beforeMounts = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like 'WELA_*' })
 $idsBefore = RunBackup 'list' $wela @('-Action','ListBackups')
+Assert ($idsBefore -ceq $idsBeforeRepeat -and $second -notmatch 'Verified backup') 'No rollback ID for a repeat run with only denied writes.'
 Assert ($idsBefore.Contains((BackupId $first))) 'Original configuration has a listed rollback ID.'
 $check = & $engine -NoLogo -NoProfile -NonInteractive -File $wela audit-sacl -OutType csv 2>&1 | Out-String
 $checkExit = $LASTEXITCODE
@@ -372,12 +374,29 @@ try {
         $protectedPath = Join-Path (Get-WelaBackupDirectory -Sacl) "$id.backup"
         $good = [IO.File]::ReadAllBytes($protectedPath)
         try {
+            # Drop the last record at a frame boundary to model a process
+            # stopped after a write but before the receipt was committed.
+            $position = 0
+            while ($position -lt $good.Length) {
+                $lastRecord = $position
+                $position += 4 + [BitConverter]::ToInt32($good, $position)
+            }
+            [IO.File]::WriteAllBytes($protectedPath, [byte[]]$good[0..($lastRecord - 1)])
+            $interrupted = RunBackup 'interrupted' $fixtureScript $argsRestore 1
+            Assert ($interrupted -match 'interactive review' -and (Explicit $key)) 'A valid but interrupted journal cannot be restored with -Auto.'
             $bad = $good.Clone()
             $bad[50] = $bad[50] -bxor 1
             [IO.File]::WriteAllBytes($protectedPath, $bad)
             $rejected = RunBackup 'tampered' $fixtureScript $argsRestore 1
             Assert ($rejected -match 'Nothing was changed' -and (Explicit $key)) 'Tampering with a protected backup blocks restore.'
         } finally { [IO.File]::WriteAllBytes($protectedPath, $good) }
+        $edit = Get-WelaIisSaclChange ([pscustomobject]@{ NativeType = 1; NativeName = $probe; Flags = 192; Mask = 2 })
+        Assert ($edit.Before -cne $edit.After) 'The test edit adds another explicit file audit entry.'
+        try {
+            Set-WelaIisSaclImage $probeTarget $edit.After
+            $stale = RunBackup 'later-file-edit' $fixtureScript $argsRestore 1
+            Assert ($stale -match 'post-change state' -and (Explicit $key)) 'A later file audit change blocks registry restore before the first write.'
+        } finally { Set-WelaIisSaclImage $probeTarget $edit.Before }
         Set-WelaSaclPolicyMask 'Registry' 2
         $refusal = RunBackup 'stale' $fixtureScript $argsRestore 1
         Assert ($refusal -match 'post-change state' -and (Explicit $key) -and (Get-WelaIisAuditPolicyMask $WelaIisFileSystemGuid) -eq 3) 'A later edit blocks all selected groups before the first write.'
@@ -391,6 +410,13 @@ try {
         Assert ($full -match 'Verified the selected settings') 'Remaining groups restored.'
         foreach ($k in $mask.Keys) { Assert ((Get-WelaIisAuditPolicyMask $WelaSaclWriteGuids[$k]) -eq $mask[$k]) "$k restored both original bits." }
         Assert ((RunBackup 'restore-repeat' $fixtureScript $argsRestore) -match 'Nothing to restore') 'Restore is idempotent.'
+        $only = RunBackup 'config-sacl-only' $fixtureScript @('-Control','Sacl','-Auto')
+        Assert ((Explicit $key) -and (Get-WelaIisAuditPolicyMask $WelaIisRegistryGuid) -eq 1) 'Configuring only entries leaves audit policy alone.'
+        $null = RunBackup 'undo-entries' $fixtureScript @('-Action','Restore','-Backup',(BackupId $only),'-Auto')
+        $policyOnly = RunBackup 'config-policy-only' $fixtureScript @('-Control','AuditPolicy','-Auto')
+        Assert (-not (Explicit $key) -and (Get-WelaIisAuditPolicyMask $WelaIisRegistryGuid) -eq 3) 'Configuring only audit policy leaves entries alone.'
+        $null = RunBackup 'undo-policy' $fixtureScript @('-Action','Restore','-Backup',(BackupId $policyOnly),'-Control','AuditPolicy','-Auto')
+        Assert ((Get-WelaIisAuditPolicyMask $WelaIisRegistryGuid) -eq 1) 'Policy-only restore preserves the previous success bit.'
     } finally {
         foreach ($k in $mask.Keys) { Set-WelaSaclPolicyMask $k 3 }
         if (Exists $key) { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($key) }

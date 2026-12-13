@@ -2442,7 +2442,7 @@ function Set-AuditSacl {
             }
             if ($failed) { throw "Could not verify $failed audit target(s). Review the errors above." }
         }
-        if (-not $journal.Count) { Write-Host 'Nothing to change for the selected controls.' }
+        if ($journal.Count -eq $journal.Skipped.Count) { Write-Host 'No audit settings changed for the selected controls.' }
         Write-Host 'Finished applying targets. Review skipped objects and run audit-sacl to check coverage.' -ForegroundColor Cyan
     } finally { Complete-WelaSaclBackup $journal }
 }
@@ -3380,7 +3380,7 @@ function Get-WelaIisScopeState {
     }
     $current = Read-WelaIisCentralLog
     $expected = if ($Scope.Id -eq 'Central W3C log') { 'CentralW3C' } else { 'Site' }
-    if ($current.Mode -ne $expected) { throw "centralLogFileMode changed to '$($current.Mode)'; run Audit again." }
+    if ($current.Mode -ne $expected) { throw "centralLogFileMode changed to '$($current.Mode)'; run audit-iis again." }
     if ($expected -eq 'CentralW3C') { return [pscustomobject]@{ LogFile = $current.LogFile } }
     $defaults = Read-WelaIisSiteDefaults
     if ($Scope.Id -eq 'Site defaults') { return [pscustomobject]@{ LogFile = $defaults } }
@@ -3476,10 +3476,6 @@ function Write-WelaSaclRecord {
             $file.SetLength($offset)
             throw
         }
-        if ($Journal.Count -eq 0) {
-            Write-Host "[OK] Verified backup: $($Journal.Id)" -ForegroundColor Green
-            Write-Host "Restore with: .\WELA.ps1 configure-sacl -Action Restore -Backup $($Journal.Id)"
-        }
         $Journal.Count++
     } catch {
         $Journal.Failed = $true
@@ -3490,11 +3486,26 @@ function Write-WelaSaclRecord {
 function Complete-WelaSaclBackup {
     param($Journal)
     if (-not $Journal.File) { return }
+    # A repeat run on a Defender host can consist entirely of denied writes.
+    # Discard only this run's empty journal, never an earlier restore point.
+    if (-not $Journal.Failed -and $Journal.Count -eq $Journal.Skipped.Count) {
+        $path = $Journal.File.Name
+        $Journal.File.Dispose()
+        [IO.File]::Delete($path)
+        return
+    }
     try {
         if (-not $Journal.Failed) {
             Write-WelaSaclRecord $Journal @{ Group = 'Complete'; Skipped = $Journal.Skipped.ToArray() }
         }
-    } finally { $Journal.File.Dispose() }
+    } finally {
+        $Journal.File.Dispose()
+        if ($Journal.Count -gt $Journal.Skipped.Count) {
+            if ($Journal.Failed) { Write-Host "[WARN] Incomplete backup: $($Journal.Id)" -ForegroundColor Yellow }
+            else { Write-Host "[OK] Verified backup: $($Journal.Id)" -ForegroundColor Green }
+            Write-Host "Restore with: .\WELA.ps1 configure-sacl -Action Restore -Backup $($Journal.Id)"
+        }
+    }
 }
 
 function Read-WelaSaclBackup {
@@ -3581,13 +3592,14 @@ function Set-WelaBackedUpSacl {
     }
     try { Set-WelaIisSaclImage $Target $Change.After }
     catch {
-        # A denied native write (for example a protected Defender key) did
-        # not install our entry. Never roll back another writer's later change.
-        $Journal.Skipped.Add($index)
+        # Exclude confirmed denials. For an ambiguous failure keep the
+        # record so a partially applied change can still be recovered.
         $cause = $_.Exception.GetBaseException()
-        if ($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -eq 5 -and
-            $key -match '^MACHINE\\SOFTWARE\\Microsoft\\Windows Defender\\(Exclusions|Features|Threats|Real-Time Protection|Spynet|Windows Defender Exploit Guard)$') {
-            return 'Protected'
+        if ($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -eq 5) {
+            $Journal.Skipped.Add($index)
+            if ($key -match '^MACHINE\\SOFTWARE\\Microsoft\\Windows Defender\\(Exclusions|Features|Threats|Real-Time Protection|Spynet|Windows Defender Exploit Guard)$') {
+                return 'Protected'
+            }
         }
         throw
     }
@@ -3651,7 +3663,7 @@ function Get-WelaSaclRestorePlan {
             ProfilePath = $row.ProfilePath; Scope = $row.Group; UserProfile = $null; Target = $null; Pending = $false
         }
     }
-    if (-not $items.Count) { throw 'This backup contains no attempted changes for the selected controls.' }
+    if (-not $items.Count) { throw 'This backup contains no restorable settings for the selected controls. Provisioned keys are retained.' }
     $objects = @($items.Values | Where-Object Group -eq 'Sacl')
     if ($objects.Count) {
         # Resolve the actual privileged targets from the local catalog, never
