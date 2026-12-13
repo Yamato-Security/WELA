@@ -3131,6 +3131,7 @@ switch ($Cmd.ToLower()) {
             Write-Host "  - Kumade sigma-scan rules for NemesIIS, IIS2Bleed and the IIS access bypass (CVE-2026-105519):"
             Write-Host "    IIS W3C log fields (date, time, c-ip, cs-method, cs-uri-stem, cs-uri-query, cs-username,"
             Write-Host "    cs(User-Agent), sc-status, sc-substatus, sc-win32-status, time-taken) and logging of every request."
+            Write-Host "    Central W3C logging also requires s-sitename (SiteName) to distinguish requests to different sites."
             Write-Host ""
             Write-Host "Usage: ./WELA.ps1 iis-auditing [-IisAuditAction Audit|Configure|ListBackups|Restore]"
             Write-Host "      [-IisAuditBackup <ID>] [-IisAuditControl AuditPolicy,Sacl,W3cLogging] [-Auto]"

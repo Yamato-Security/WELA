@@ -13,6 +13,7 @@ function Wela([string[]]$Arguments) {
 $r = Wela @('iis-auditing', '-Help')
 Assert ($r.ExitCode -eq 0 -and $r.Output -match 'Usage: \./WELA\.ps1 iis-auditing' -and $r.Output -match 'never installs') 'Help describes the command and exits 0.'
 Assert ($r.Output -match 'IisAuditBackup' -and $r.Output -match 'ListBackups' -and $r.Output -match 'stops IIS') 'Help explains named rollback and downtime.'
+Assert ($r.Output -match 'Central W3C.*s-sitename.*SiteName') 'Help identifies the extra site field for central W3C logging.'
 $r = Wela @('help')
 Assert ($r.Output -match 'iis-auditing -IisAuditAction Configure') 'The command list includes iis-auditing.'
 foreach ($case in @(
