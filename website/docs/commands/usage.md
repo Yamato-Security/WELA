@@ -1,7 +1,16 @@
 # Command Usage
 ## audit-settings
 The `audit-settings` command checks the Windows event log audit policy settings and compares them with the recommended settings from [Yamato Security](https://github.com/Yamato-Security/EnableWindowsLogSettings), [Microsoft(Sever/Client)](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/audit-policy-recommendations), and [Australian Signals Directorate (ASD)](https://www.cyber.gov.au/resources-business-and-government/maintaining-devices-and-systems/system-hardening-and-administration/system-monitoring/windows-event-logging-and-forwarding).
-`RuleCount` indicates the number of [Sigma rules](https://github.com/SigmaHQ/sigma) that can detect events within that category.
+`RuleCount` counts rules associated with the category. `UsableRuleCount` counts those currently
+usable in that subcategory. For example, a Registry rule using event 4663 only counts under Registry,
+even though File System can also generate 4663. Category totals count each rule ID once.
+For Security object-access rules, check `SourceStatus`, `SaclStatus` and `SaclReason` in
+`UsableRules.csv` and `UnusableRules.csv`. A limited mapping counts only when at least one
+installed target is verified and none are unverified. An independent event path can also supply
+coverage. For rules about other object types marked `PolicyOnly`, WELA keeps the original audit
+subcategory result. Deprecated and unsupported object-access rules are excluded.
+`-Debug` uses cached policy data and marks live SACL coverage unknown. The ideal Navigator
+layer remains a policy projection.
 
 ### `audit-settings` command examples
 Check with the default Yamato Security's recommended settings and save results to CSV:  
@@ -72,6 +81,115 @@ Apply Yamato Security's recommended settings (with confirmation prompt before ch
 Apply Australian Signals Directorate's recommended settings without confirmation prompt:
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
+```
+
+## sacl-auditing
+
+Use this command **before and after configuration**. A system access control list (SACL) identifies
+which operations on a particular object should be audited. Turning on Registry auditing alone
+cannot record a value change on a key that lacks a matching entry.
+
+Run from an elevated 64-bit PowerShell session. The first command only prints results.
+The second also writes two CSV reports in the WELA directory. Neither changes audit policy, modifies
+SACLs, reads browser file contents or mounts offline user hives.
+
+```powershell
+.\WELA.ps1 sacl-auditing
+.\WELA.ps1 sacl-auditing -OutType csv
+Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
+    Select-Object Title, SaclStatus, SaclReason
+```
+
+- `WELA-Sacl-Targets.csv` lists each inspected object, the required rights, the observed success and
+  failure masks, and the effective success audit policy. `Missing` means an audit entry is insufficient.
+  `Absent` means the object does not exist. `Offline` indicates an unloaded user hive. `Unknown` means
+  WELA could not complete the inspection. WELA ignores stale profile records when the local folder is
+  confirmed missing. An inaccessible folder or an unloaded profile is still reported. The Default
+  template does not represent a logged-on user.
+- `WELA-Sacl-Rules.csv` links each candidate rule to its targets, rights and limitations.
+  `PolicyGuid` identifies the audit subcategory that supplied the verified access or alternative event.
+  `Ready` requires success auditing in the correct subcategory and matching `Everyone` entries at the
+  installed target roots. `Partial` flags a limited mapping or a mix of covered and unverified targets.
+  Check `Verified`, `Unverified` and `SaclReason`. For example, a limited autorun rule with all
+  installed roots verified counts in `UsableRules.csv`. One offline user hive prevents that credit.
+  `PolicyOnly` covers the reviewed LSASS, SCM and ISO rules that require no file or registry SACL.
+  `PolicyDisabled` includes failure-only policy. `ManualReview` covers arbitrary paths and other
+  unresolved targets. `Unmapped` flags new or changed rule metadata.
+  `Alternative` identifies an independent detection path such as Security 5145.
+- WELA checks inheritance scope, including separate folder and file flags. Protected descendants,
+  application versions, redirected folders, per-user policy exceptions and the actual event fields
+  can still affect detection. Verify a benign operation in the Security log before relying on a rule.
+  For example, `SetValue` is relevant to [4657](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4657).
+  The service read rule requires `ReadPermissions` (`READ_CONTROL`) on
+  [4663](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4663).
+- A completed inspection exits with code 0 even if some entries are missing. Code 1 indicates a
+  blocked inspection or an invalid invocation. Review the console for failures before using CSVs
+  from a previous run. Protect the reports because they contain host paths and user identifiers.
+
+The rule inventory in `config/audit_sacl_rules.csv` records the reviewed
+[Hayabusa rules snapshot](https://github.com/Yamato-Security/hayabusa-rules/tree/b8fc706d838c615ce58547ca5c93f658cbd235c7).
+Maintainers can check for rule changes, including changed conditions under the same ID, with
+`python3 tools/check_sacl_rules.py /path/to/hayabusa-rules`. This offline check requires PyYAML.
+Review changed paths, masks and conditions manually before updating the mapping. A Windows
+endpoint only needs PowerShell and the WELA config files.
+
+## configure-sacl
+`configure-sacl` enables success and failure auditing for File System, Registry and Handle
+Manipulation and adds targeted `Everyone` audit entries. Existing entries on other objects
+can also start generating events when a subcategory is enabled.
+
+The targets are listed in `config/audit_sacl_targets.json` (`update-rules` downloads the latest list):
+
+| Section | Applies to | If the object is absent |
+| --- | --- | --- |
+| `registry` | HKLM keys | WELA creates the key, so a later write is audited |
+| `registry_existing` | HKLM keys | Skipped |
+| `user_registry` | Each user hive and the Default profile | WELA creates the key |
+| `user_registry_existing` | Each user hive and the Default profile | Skipped |
+| `files` | Machine files and folders | Skipped |
+| `user_files` | Paths under each user profile | Skipped |
+| `noisy` | Optional high-volume keys and per-user files | Skipped |
+| `audit_only` | Specific service descendants inspected for inherited rights | Never modified by this section |
+
+The keys in the `*_existing` sections are never created, because for some of them an empty key
+changes Windows or sets off other detections. For example, a `Control\MiniNt` key makes Windows
+treat the computer as Windows PE and stops event logging, and a `Windows Error Reporting\LocalDumps`
+key turns on crash dumps for every process. Older WELA versions don't read these sections, so they
+ignore them in an updated config file.
+
+An entry with `"propagation": "NoPropagateInherit"` covers the key and its immediate subkeys only.
+WELA uses it on `HKLM\SYSTEM\CurrentControlSet\Control`. This catches values such as
+`SafeBoot\AlternateShell`, `Terminal Server\fDenyTSConnections` and a `MiniNt` key created later
+without auditing the whole `Control` tree.
+
+Expect bursts of 4657 events when Group Policy applies changed settings, and when software,
+printer drivers or certificates are installed. These write to some of the audited keys.
+
+Not covered: per-user classes in `UsrClass.dat` (per-user COM and shell-open hijacks),
+folder-redirected AppData on network shares, and mandatory profiles. Defender keys protected by
+Tamper Protection are reported as skipped.
+
+#### `configure-sacl` command examples
+Apply the targets after a confirmation prompt:
+```
+./WELA.ps1 configure-sacl
+```
+
+Apply the targets without a confirmation prompt:
+```
+./WELA.ps1 configure-sacl -Auto
+```
+
+Use `-IncludeNoisy` on a pilot host first. It adds service permission reads, TaskCache,
+profile and privacy settings, user shell folders, and reads of existing browser and classic
+Teams files. WELA does not read their contents. Check Security log growth and retention
+before wider rollout. The switch is additive. Omitting it later **does not remove** existing
+entries. Recheck after installing software, adding a user, or replacing a monitored file.
+Run `iis-auditing` separately to configure the dynamic ASP.NET and WinSxS targets.
+
+```powershell
+.\WELA.ps1 configure-sacl -IncludeNoisy
+.\WELA.ps1 sacl-auditing -OutType csv
 ```
 
 ## iis-auditing

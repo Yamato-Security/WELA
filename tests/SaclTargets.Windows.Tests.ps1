@@ -1,0 +1,240 @@
+# End-to-end configure-sacl test for a disposable GitHub-hosted Windows runner. It applies the
+# targets, checks selected SACLs and keys that must never be created, collects Security 4657 events
+# for writes to newly covered keys and checks that a second run changes nothing.
+param([switch]$AllowDisposableAuditWrite, [string]$PreviousWela)
+$ErrorActionPreference = 'Stop'
+if (-not $AllowDisposableAuditWrite -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Explicit opt-in on a disposable GitHub-hosted Windows runner is required.' }
+$repo = Split-Path $PSScriptRoot -Parent
+$wela = Join-Path $repo 'WELA.ps1'
+$engine = (Get-Process -Id $PID).Path
+$root = Join-Path $env:RUNNER_TEMP ('wela-sacl-targets-' + [guid]::NewGuid().ToString('N')); $null = New-Item -ItemType Directory $root
+$script:count = 0
+function Assert($Value, [string]$Message) { if (-not $Value) { throw "FAILED: $Message" }; $script:count++ }
+function Run([string]$Label, [string]$Script) {
+    $out = & $engine -NoLogo -NoProfile -NonInteractive -File $Script configure-sacl -Auto 2>&1 | Out-String
+    $out | Set-Content -LiteralPath (Join-Path $root "$Label.txt") -Encoding UTF8
+    return $out
+}
+function Key([string]$Sub) {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try { return $base.OpenSubKey($Sub) } finally { $base.Close() }
+}
+function Exists([string]$Sub) { $k = Key $Sub; if ($k) { $k.Close(); return $true }; return $false }
+function AuditRules([string]$Sub) {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    $rk = $base.OpenSubKey($Sub, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadSubTree, [System.Security.AccessControl.RegistryRights]::ReadPermissions)
+    try {
+        $sec = $rk.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Audit)
+        return @($sec.GetAuditRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq 'S-1-1-0' })
+    } finally { $rk.Close(); $base.Close() }
+}
+function Events([datetime]$Since, [scriptblock]$Match) {
+    @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4657; StartTime = $Since } -ErrorAction SilentlyContinue | ForEach-Object {
+        $x = [xml]$_.ToXml(); $d = @{}; foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' }; [pscustomobject]$d
+    } | Where-Object $Match)
+}
+$null = Add-Type -Namespace WelaFixture -Name Priv -MemberDefinition @'
+[DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr h, uint acc, out IntPtr tok);
+[DllImport("advapi32.dll", SetLastError=true)] static extern bool LookupPrivilegeValue(string host, string name, out long luid);
+[DllImport("advapi32.dll", SetLastError=true)] static extern bool AdjustTokenPrivileges(IntPtr tok, bool dis, ref TP np, uint len, IntPtr prev, IntPtr rl);
+[DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] struct TP { public uint Count; public uint Low; public int High; public uint Attr; }
+public static bool Enable(string p) { IntPtr t; long l; if (!OpenProcessToken(GetCurrentProcess(), 0x28, out t) || !LookupPrivilegeValue(null, p, out l)) return false;
+  TP tp = new TP(); tp.Count = 1; tp.Low = (uint)(l & 0xFFFFFFFF); tp.High = (int)(l >> 32); tp.Attr = 2; return AdjustTokenPrivileges(t, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero) && System.Runtime.InteropServices.Marshal.GetLastWin32Error() == 0; }
+'@
+Assert ([WelaFixture.Priv]::Enable('SeSecurityPrivilege')) 'The fixture can read SACLs.'
+
+# Keys whose creation changes Windows. Those absent now must still be absent after every run.
+$neverCreate = @('SYSTEM\CurrentControlSet\Control\MiniNt', 'SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps',
+                 'SOFTWARE\Microsoft\Office test', 'SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls')
+$mustStayAbsent = @($neverCreate | Where-Object { -not (Exists $_) })
+$neverCreate | ForEach-Object { "$_ present before: $(Exists $_)" } | Set-Content -LiteralPath (Join-Path $root 'preflight.txt') -Encoding UTF8
+Assert ($mustStayAbsent -contains 'SYSTEM\CurrentControlSet\Control\MiniNt') 'Control\MiniNt is absent on the runner (event logging works).'
+
+# A WELA version that predates registry_existing must ignore those entries rather than create them.
+if ($PreviousWela) {
+    $old = Join-Path $repo 'WELA.previous.ps1'
+    Copy-Item -LiteralPath $PreviousWela -Destination $old
+    try { $null = Run 'previous' $old } finally { Remove-Item -LiteralPath $old }
+    foreach ($k in $mustStayAbsent) { Assert (-not (Exists $k)) "The previous configure-sacl did not create $k from the new targets." }
+    Assert (-not @(AuditRules 'SYSTEM\CurrentControlSet\Control').Count) 'The previous configure-sacl ignored the registry_existing section.'
+}
+
+$first = Run 'configure' $wela
+$errors = @($first -split "`r?`n" | Where-Object { $_ -match '^\[ERROR\]' })
+Assert (-not $errors.Count) "configure-sacl reports no errors:`n$($errors -join "`n")"
+Assert ($first -match 'not present on this host \(not created\)') 'Absent keys in registry_existing are reported, not created.'
+foreach ($k in $mustStayAbsent) { Assert (-not (Exists $k)) "configure-sacl did not create $k." }
+
+# Control: one level deep only.
+$control = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | Where-Object { -not $_.IsInherited })
+Assert ($control.Count -ge 1 -and @($control | Where-Object { $_.PropagationFlags -eq 'NoPropagateInherit' -and $_.InheritanceFlags -eq 'ContainerInherit' -and ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::SetValue) }).Count) 'Control has a SetValue audit entry limited to its immediate subkeys.'
+Assert (@(AuditRules 'SYSTEM\CurrentControlSet\Control\CrashControl' | Where-Object { $_.IsInherited }).Count) 'An immediate subkey of Control inherits the audit entry.'
+$grandchild = 'SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+Assert (-not @(AuditRules $grandchild | Where-Object { $_.IsInherited }).Count) 'Deeper Control subkeys do not inherit it.'
+Assert (@(AuditRules 'SOFTWARE\Microsoft\Netsh' | Where-Object { -not $_.IsInherited -and ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::SetValue) }).Count) 'A new existing-only target gets an explicit SetValue audit entry.'
+Assert (@(AuditRules 'SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs' | Where-Object { -not $_.IsInherited -and ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::SetValue) }).Count) 'A TrustedInstaller-owned key (KnownDLLs) gets its audit entry without WRITE_DAC.'
+Assert (@(AuditRules 'SAM' | Where-Object { ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::QueryValues) }).Count) 'HKLM\SAM handle requests are audited.'
+
+# Background volume: registry object-access events written while the runner sits idle.
+$quietStart = Get-Date
+Start-Sleep -Seconds 120
+$quiet = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656, 4657, 4663; StartTime = $quietStart } -ErrorAction SilentlyContinue | ForEach-Object {
+    $x = [xml]$_.ToXml(); $d = @{ Id = $_.Id }; foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' }; [pscustomobject]$d
+} | Where-Object { $_.ObjectType -eq 'Key' })
+$top = $quiet | Group-Object Id, ObjectName, ProcessName | Sort-Object Count -Descending | Select-Object -First 20 Count, Name
+$top | Format-Table -AutoSize | Out-String -Width 400 | Set-Content -LiteralPath (Join-Path $root 'quiet-window.txt') -Encoding UTF8
+$quiet | Select-Object Id, ObjectName, ObjectValueName, ProcessName, AccessMask | Export-Csv -LiteralPath (Join-Path $root 'quiet-events.csv') -NoTypeInformation -Encoding UTF8
+Write-Host "Registry object-access events in a 120-second idle window: $($quiet.Count)"
+$top | Format-Table -AutoSize | Out-String -Width 400 | Write-Host
+
+# Benign writes to newly covered keys produce the Security 4657 events the rules read.
+$since = (Get-Date).AddSeconds(-2)
+$probes = @('SOFTWARE\Microsoft\Netsh', 'SYSTEM\CurrentControlSet\Control\CrashControl', 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports')
+foreach ($p in $probes) {
+    $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($p, $true)
+    try { $k.SetValue('WelaSaclProbe', 'probe'); $k.DeleteValue('WelaSaclProbe') } finally { $k.Close() }
+}
+$deadline = (Get-Date).AddSeconds(60)
+do {
+    Start-Sleep -Seconds 3
+    $hits = @(Events $since { $_.ObjectValueName -eq 'WelaSaclProbe' })
+    $missing = @($probes | Where-Object { $p = $_; -not @($hits | Where-Object { $_.ObjectName -like "*\$($p -replace '^SYSTEM\\CurrentControlSet', 'SYSTEM\ControlSet00?')" -or $_.ObjectName -like "*\$p" }).Count })
+} while ($missing.Count -and (Get-Date) -lt $deadline)
+$hits | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $root 'events.json') -Encoding UTF8
+Assert (-not $missing.Count) "Security 4657 recorded writes to every probe key. Missing: $($missing -join ', ')"
+
+$second = Run 'repeat' $wela
+Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[OK\] HK' }).Count) 'A second run adds no registry audit entries.'
+Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[ERROR\]' }).Count) 'A second run reports no errors.'
+
+# Exercise the public read-only command and both CSVs. A protected object may
+# legitimately yield exit 1. It must still be reported as Unknown, never as covered.
+$beforeControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
+$beforeMounts = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like 'WELA_*' })
+$check = & $engine -NoLogo -NoProfile -NonInteractive -File $wela sacl-auditing -OutType csv 2>&1 | Out-String
+$checkExit = $LASTEXITCODE
+$check | Set-Content -LiteralPath (Join-Path $root 'sacl-auditing.txt') -Encoding UTF8
+Assert ($check -match 'SACL reports saved' -and $check -notmatch '\[ERROR\]') "Verification produces reports: $check"
+$targetRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Targets.csv'))
+$ruleRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Rules.csv'))
+$blocked = @($targetRows | Where-Object { $_.Sacl -eq 'Unknown' -or $_.Policy -eq 'Unknown' })
+Assert ($checkExit -eq [int]($blocked.Count -gt 0)) 'The exit code distinguishes blocked inspection from missing entries.'
+$afterControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
+$afterMounts = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like 'WELA_*' })
+Assert (($beforeControl -join ',') -eq ($afterControl -join ',') -and ($beforeMounts -join ',') -eq ($afterMounts -join ',')) 'Inspection leaves the Control SACL and mounted hives unchanged.'
+foreach ($k in $mustStayAbsent) { Assert (-not (Exists $k)) "Verification did not create $k." }
+$netsh = @($targetRows | Where-Object Key -eq 'HKLM:\SOFTWARE\Microsoft\Netsh')
+Assert ($netsh.Count -eq 1 -and $netsh[0].Sacl -eq 'Present' -and $netsh[0].Policy -eq 'Success') 'A verified Netsh target has both policy and SACL.'
+Assert (@($ruleRows | Where-Object { $_.Title -like '*Netsh*' -and $_.SaclStatus -eq 'Ready' }).Count -gt 0) 'The verified key reaches the rule report.'
+Assert (@($targetRows | Where-Object { $_.Group -eq 'noisy' -and $_.Key -like '*\Services' -and $_.Sacl -eq 'Missing' }).Count -eq 1) 'Default configuration does not set high-volume service read auditing.'
+Assert (@($ruleRows | Where-Object { $_.Id -like 'd190940*' -and $_.SaclStatus -eq 'Missing' }).Count -eq 1) 'The read rule is not credited for service writes.'
+Write-Host "Read-only check: $($targetRows.Count) targets, $($ruleRows.Count) rules, $($blocked.Count) blocked reads."
+$ruleRows | Group-Object SaclStatus | Select-Object Count,Name | Format-Table | Out-String | Write-Host
+
+# Recheck the public baseline command, including the OR fallback for shared event IDs.
+$baselineLog = & $engine -NoLogo -NoProfile -NonInteractive -File $wela audit-settings -Baseline YamatoSecurity -OutType table 2>&1 | Out-String
+$baselineExit = $LASTEXITCODE
+$baselineLog | Set-Content -LiteralPath (Join-Path $root 'audit-settings.txt') -Encoding UTF8
+Assert ($baselineExit -eq 0 -and $baselineLog -match 'Audit check result saved') 'The baseline audit exports the real report.'
+$usable = @(Import-Csv (Join-Path $repo 'UsableRules.csv') | Where-Object SaclStatus)
+$unusable = @(Import-Csv (Join-Path $repo 'UnusableRules.csv') | Where-Object SaclStatus)
+Assert (($usable.Count + $unusable.Count) -eq $ruleRows.Count) 'The two exports account for every object access rule.'
+Assert (-not @($usable | Where-Object { $_.SaclStatus -notin 'Ready','Alternative','Partial','PolicyOnly' -or $_.SourceStatus -in 'unsupported','deprecated' }).Count) 'UsableRules includes only supported rules with verified scopes, independent events or policy-only requirements.'
+$limitedIds = @($ruleRows | Where-Object { $_.SaclStatus -eq 'Partial' -and [int]$_.Verified -gt 0 -and [int]$_.Unverified -eq 0 -and $_.SourceStatus -notin 'unsupported','deprecated' } | ForEach-Object Id)
+Assert ($limitedIds.Count -gt 0 -and -not @($usable | Where-Object { $_.SaclStatus -eq 'Partial' -and ($_.id -notin $limitedIds -or -not $_.SaclReason) }).Count) 'Only fully verified limited scopes count as usable and retain the reason.'
+Assert (-not @($unusable | Where-Object { $_.id -in $limitedIds }).Count) 'No fully verified active scope is excluded just for a limitation.'
+Assert (@($ruleRows | Where-Object SaclStatus -eq PolicyOnly).Count -eq 5) 'Five non-file/registry candidates keep their subcategory checks.'
+Assert (@($usable | Where-Object title -like '*Netsh*').Count -gt 0) 'Netsh is usable under the baseline.'
+Assert (@($unusable | Where-Object { $_.id -like 'd190940*' -and $_.SaclStatus -eq 'Missing' }).Count -eq 1) 'Enabling both subcategories cannot hide a missing read entry.'
+$baselineRows = @(Import-Csv (Join-Path $repo 'WELA-Audit-Result.csv'))
+$sourceRules = @(Get-Content -LiteralPath (Join-Path $repo 'config/security_rules.json') -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ })
+# A shared 4663 ID must never give Kernel Object credit for a Registry or File System rule.
+$kernel = @($baselineRows | Where-Object SubCategory -eq 'Kernel Object')
+$kernelIds = @($sourceRules | Where-Object { $_.subcategory_guids -contains '0CCE921F-69AE-11D9-BED3-505054503030' } | ForEach-Object { $_.id })
+$otherKernel = @(Import-Csv (Join-Path $repo 'UsableRules.csv') | Where-Object {
+    $_.id -in $kernelIds -and (-not $_.SaclStatus -or ($_.SaclStatus -eq 'PolicyOnly' -and $kernel[0].CurrentSetting -ne 'No Auditing'))
+})
+Assert ($kernel.Count -eq 1 -and [int]$kernel[0].UsableRuleCount -eq $otherKernel.Count) 'Kernel Object receives no credit for unrelated SACL rules.'
+Write-Host "Audit exports: $($usable.Count) usable, $($unusable.Count) unavailable object access rules."
+
+# Exercise the CLI switch with an isolated key instead of turning on every busy
+# service, browser and profile target on the runner.
+$mini = Join-Path $root 'fixture-codex'
+$null = New-Item -ItemType Directory -Path (Join-Path $mini 'config') -Force
+$fixtureScript = Join-Path $mini 'WELA.ps1'
+Copy-Item -LiteralPath $wela -Destination $fixtureScript
+$subKey = 'SOFTWARE\WelaSacl-' + [guid]::NewGuid().ToString('N')
+$missingKey = $subKey + '-absent'
+@{
+    # Deliberately omit all user sections. No profile or hive is needed.
+    registry_existing = @(@{ path = "HKLM:\$missingKey"; rights = @('SetValue'); inherit = $false })
+    noisy = @{
+        registry_existing = @(
+            @{ path = "HKLM:\$subKey"; rights = @('ReadPermissions'); inherit = $false }
+            @{ path = "HKLM:\$missingKey"; rights = @('ReadPermissions'); inherit = $false }
+        )
+    }
+} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $mini 'config/audit_sacl_targets.json') -Encoding UTF8
+[Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($subKey).Close()
+try {
+    $fixtureDefault = Run 'fixture-default' $fixtureScript
+    Assert (-not @(AuditRules $subKey | Where-Object { -not $_.IsInherited }).Count) 'The optional key is untouched by default.'
+    $opt = & $engine -NoLogo -NoProfile -NonInteractive -File $fixtureScript configure-sacl -Auto -IncludeNoisy 2>&1 | Out-String
+    $opt | Set-Content -LiteralPath (Join-Path $root 'fixture-opt-in.txt') -Encoding UTF8
+    Assert ($opt -match 'Optional targets' -and $opt -notmatch '\[ERROR\]') "Opt-in reports the volume warning and completes: $opt"
+    Assert (@(AuditRules $subKey | Where-Object { -not $_.IsInherited -and ([int]$_.RegistryRights -band 0x20000) }).Count -gt 0) 'Opt-in sets the requested read right.'
+    Assert (-not (Exists $missingKey)) 'Opt-in does not create absent keys.'
+    Assert (($fixtureDefault + $opt) -notmatch 'Enumerating user profiles') 'A machine-only catalog never opens offline user hives.'
+} finally {
+    [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($subKey)
+}
+
+# The user-file code path must preserve access permissions and produce a real
+# Security 4663 for a benign read. No browser or user data is accessed.
+. $wela help 6>$null
+& {
+    $null = Enable-WelaPrivilege -Privileges 'SeSecurityPrivilege'
+    $probeName = 'wela-' + [guid]::NewGuid().ToString('N') + '.txt'
+    $probe = Join-Path $root $probeName
+    Set-Content -LiteralPath $probe -Value 'probe'
+    $before = (Get-Acl -LiteralPath $probe).Sddl
+    $fixture = [pscustomobject]@{ files = @([pscustomobject]@{ path = $probe; inherit = $false; rights = @('ReadData'); note = 'Read probe' }) }
+    $objects = @(Get-WelaSaclObjects (Get-WelaSaclDefinitions $fixture))
+    Assert ($objects.Count -eq 1 -and -not $objects[0].Status) 'A local regular file can be inspected.'
+    Set-WelaSaclFiles $objects
+    $acl = (Get-WelaIisSaclChange $objects[0])
+    Assert ($acl.Before -and $acl.Before -ceq $acl.After) 'The file audit entry is idempotent.'
+    Assert ((Get-Acl -LiteralPath $probe).Sddl -eq $before) 'The owner, group and DACL remain unchanged.'
+    Assert ((Get-WelaIisAuditPolicyMask $WelaIisFileSystemGuid) -band 1) 'File System success auditing is enabled.'
+    $start = (Get-Date).AddSeconds(-5)
+    $null = [IO.File]::ReadAllBytes($probe)
+    $until = (Get-Date).AddSeconds(35)
+    do {
+        Start-Sleep -Seconds 2
+        $records = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656,4663; StartTime = $start } -ErrorAction SilentlyContinue | ForEach-Object {
+            $x = [xml]$_.ToXml()
+            $fields = @{ Id = $_.Id }
+            foreach ($d in $x.Event.EventData.Data) { $fields[$d.Name] = [string]$d.'#text' }
+            if ($fields.ObjectName -like "*\$probeName") { [pscustomobject]$fields }
+        })
+        # Windows may log a device name in place of the runner's drive letter.
+        $reads = @($records | Where-Object { $_.Id -eq 4663 -and [int]$_.ProcessId -eq $PID -and $_.AccessList -match '%%4416' })
+    } while (-not $reads.Count -and (Get-Date) -lt $until)
+    $records | Select-Object Id,ObjectName,ProcessId,AccessMask,AccessList | Format-List | Out-String | Write-Host
+    if (-not $reads.Count) {
+        Write-Host "Probe process $PID, drive $([IO.DriveInfo]::new([IO.Path]::GetPathRoot($probe)).DriveFormat)"
+        Read-WelaIisSaclAces $objects[0] | Format-Table | Out-String | Write-Host
+        Get-WelaSaclPolicies | Out-String | Write-Host
+        Get-WelaIisPrecedence | Out-String | Write-Host
+    }
+    Assert ($reads.Count -gt 0) 'The read probe generated Security 4663 with FILE_READ_DATA.'
+}
+
+$summary = foreach ($label in 'configure', 'repeat') {
+    $text = Get-Content -Raw -LiteralPath (Join-Path $root "$label.txt")
+    [pscustomobject]@{ Run = $label; OK = ([regex]::Matches($text, '(?m)^\[OK\]')).Count; Skipped = ([regex]::Matches($text, '(?m)^\[SKIPPED\]')).Count; Errors = ([regex]::Matches($text, '(?m)^\[ERROR\]')).Count }
+}
+$summary | Format-Table -AutoSize | Out-String | Write-Host
+Write-Host "PASS: $script:count native configure-sacl assertions (4657 events: $($hits.Count))."
+exit 0

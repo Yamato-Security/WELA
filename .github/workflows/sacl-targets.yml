@@ -1,0 +1,60 @@
+name: Targeted SACLs (configure-sacl)
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'WELA.ps1'
+      - 'config/audit_sacl_targets.json'
+      - 'config/audit_sacl_rules.csv'
+      - 'tests/SaclTargets*'
+      - '.github/workflows/sacl-targets.yml'
+  pull_request:
+    paths:
+      - 'WELA.ps1'
+      - 'config/audit_sacl_targets.json'
+      - 'config/audit_sacl_rules.csv'
+      - 'tests/SaclTargets*'
+      - '.github/workflows/sacl-targets.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  # WELA 2.2.0, the last version that only reads the 'registry' and 'user_registry' sections.
+  PREVIOUS_WELA_COMMIT: 0f6ab32ec8756bcfddac178b5d84d5bf5a9f143a
+jobs:
+  configure-sacl:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        engine: [powershell, pwsh]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch WELA 2.2.0 for the compatibility check
+        shell: bash
+        run: |
+          git fetch --depth=1 origin "$PREVIOUS_WELA_COMMIT"
+          git show "$PREVIOUS_WELA_COMMIT:WELA.ps1" > "$RUNNER_TEMP/WELA-2.2.0.ps1"
+      - name: SACL target tests in Windows PowerShell 5.1
+        if: matrix.engine == 'powershell'
+        shell: powershell
+        run: |
+          ./tests/SaclTargets.Coverage.Tests.ps1
+          ./tests/SaclTargets.Tests.ps1
+          ./tests/SaclTargets.Windows.Tests.ps1 -AllowDisposableAuditWrite -PreviousWela "$env:RUNNER_TEMP\WELA-2.2.0.ps1"
+      - name: SACL target tests in PowerShell 7
+        if: matrix.engine == 'pwsh'
+        shell: pwsh
+        run: |
+          ./tests/SaclTargets.Coverage.Tests.ps1
+          ./tests/SaclTargets.Tests.ps1
+          ./tests/SaclTargets.Windows.Tests.ps1 -AllowDisposableAuditWrite -PreviousWela "$env:RUNNER_TEMP\WELA-2.2.0.ps1"
+      - name: Keep the command output and events
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sacl-targets-${{ matrix.os }}-${{ matrix.engine }}
+          path: ${{ runner.temp }}/wela-sacl-targets-*/
+          if-no-files-found: error
