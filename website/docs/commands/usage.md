@@ -142,7 +142,7 @@ The targets are listed in `config/audit_sacl_targets.json` (`update-rules` downl
 | `files` | Machine files and folders | Skipped |
 | `user_files` | Paths under each user profile | Skipped |
 | `noisy` | Optional high-volume keys and per-user files | Skipped |
-| `audit_only` | Specific service descendants inspected for inherited rights | Never modified by this section |
+| `audit_only` | Specific service keys inspected for direct or inherited rights | Never modified by this section |
 
 The keys in the `*_existing` sections are never created, because for some of them an empty key
 changes Windows or sets off other detections. For example, a `Control\MiniNt` key makes Windows
@@ -157,14 +157,42 @@ without auditing the whole `Control` tree. WELA also uses it on `Services`, whic
 services and values such as `ImagePath` and `Start` on each service key. Services' `Performance`
 and `Config` subkeys are left out because svchost opens them for writing all the time.
 
-In the `*_existing` sections, a `*` path segment matches every existing subkey. For example,
-`Services\*\Parameters` audits the `Parameters` key of every installed service (`ServiceDll`, DNS
-and DHCP plugin DLLs). WELA prints one summary line for each of these entries.
+WELA expands `*` only in the service name position of the registry templates
+`Services\*\Parameters` and `Services\*\NetworkProvider`. The read-only report also checks
+`Services\*\Instances`. In `SOFTWARE\Classes\*\ShellEx` the asterisk is a literal registry
+key. A service summary shows how many entries were added, already present, absent or failed.
+WELA names keys it cannot update. Windows may protect `WdFilter\Parameters` and
+`WdNisSvc\Parameters`. If WELA can verify that a denied write to either key leaves no
+inherited audit to lose, it reports the key as `protected` and continues. Review its actual
+coverage in `sacl-auditing`. Other service errors block migration and return a nonzero exit
+code. Rerun `configure-sacl` after installing a service so its new subkeys are covered.
 
-`registry_remove` lists audit entries that earlier WELA versions added and this version replaces.
-WELA removes only an exact match (same principal, rights and inheritance) before it applies the
-other sections. Earlier versions audited the whole `Services` tree and the WinSock catalogs, which
-wrote about 400 to 600 events every two minutes on an idle server.
+WELA checks changes to `AutodialDLL` on `WinSock2\Parameters` separately from the WinSock
+protocol and namespace catalogs. The default audit covers the value on `Parameters`. It leaves
+the high-volume catalog subtrees alone, so the catalog rule can still show `Missing`.
+
+### Upgrading service auditing
+
+Older versions may have enabled auditing throughout `Services` and `WinSock2\Parameters`.
+An ordinary run, including `-Auto`, leaves these entries in place. The two `legacy_only`
+entries in `registry` keep older clients working when they download the updated targets.
+Current versions skip them. Update the script and its configuration together.
+
+**Review the existing audit entries before migrating.** Windows does not record who added an
+entry. A matching entry may be an administrator's policy. If the broad coverage is intentional
+or its origin is uncertain, leave it in place. Otherwise, save a copy of the existing SACLs,
+then run the following in an elevated PowerShell session.
+
+```powershell
+.\WELA.ps1 configure-sacl -MigrateServiceAuditing
+.\WELA.ps1 sacl-auditing -OutType csv
+```
+
+WELA checks the narrower entries before removing either legacy entry. It replaces only exact
+matches for the original explicit `Everyone` audits of successful and failed operations.
+If a replacement cannot be verified, the old entries stay in place. If removal fails partway
+through, WELA attempts to restore the previous rights. Check any reported errors and review
+`WELA-Sacl-Targets.csv` and `WELA-Sacl-Rules.csv` before rolling the change out.
 
 Expect bursts of 4657 events when Group Policy applies changed settings, and when software,
 printer drivers or certificates are installed. These write to some of the audited keys.
@@ -173,7 +201,7 @@ Not covered: per-user classes in `UsrClass.dat` (per-user COM and shell-open hij
 folder-redirected AppData on network shares, and mandatory profiles. Defender keys protected by
 Tamper Protection are reported as skipped.
 
-#### `configure-sacl` command examples
+### `configure-sacl` command examples
 Apply the targets after a confirmation prompt:
 ```
 ./WELA.ps1 configure-sacl

@@ -72,7 +72,6 @@ if ($PreviousWelaDir) {
     Assert (@(AuditRules 'SYSTEM\CurrentControlSet\Services\WinSock2\Parameters' | Where-Object { -not $_.IsInherited -and [int]$_.RegistryRights -eq 6 -and $_.InheritanceFlags -eq 'ContainerInherit' }).Count -eq 1) 'An older client retains WinSock2 coverage.'
     $null = Run 'previous-own-config' (Join-Path $PreviousWelaDir 'WELA.ps1')
     Assert (@(AuditRules 'SYSTEM\CurrentControlSet\Services\W32Time\Config' | Where-Object { $_.IsInherited }).Count) 'With WELA 2.2.0, W32Time\Config inherits the Services audit entry.'
-
 }
 
 $first = Run 'configure' $wela
@@ -144,7 +143,7 @@ Assert (-not $busy.Count) 'No idle-window events from Services\*\Performance, W3
 $since = (Get-Date).AddSeconds(-2)
 $probes = @('SOFTWARE\Microsoft\Netsh', 'SYSTEM\CurrentControlSet\Control\CrashControl', 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports',
              'SYSTEM\CurrentControlSet\Services\W32Time', 'SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters',
-             'SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpClient')
+             'SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpClient', 'SYSTEM\CurrentControlSet\Services\WinSock2\Parameters')
 foreach ($p in $probes) {
     $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($p, $true)
     try { $k.SetValue('WelaSaclProbe', 'probe'); $k.DeleteValue('WelaSaclProbe') } finally { $k.Close() }
@@ -177,6 +176,12 @@ $check | Set-Content -LiteralPath (Join-Path $root 'sacl-auditing.txt') -Encodin
 Assert ($check -match 'SACL reports saved' -and $check -notmatch '\[ERROR\]') "Verification produces reports: $check"
 $targetRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Targets.csv'))
 $ruleRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Rules.csv'))
+foreach ($name in 'WdFilter','WdNisSvc') {
+    $label = "HKLM:\$svc\$name\Parameters"
+    if ($first.Contains("[WARN] $label : Windows denied")) {
+        Assert (@($targetRows | Where-Object { $_.Object -eq $label -and $_.Sacl -eq 'Missing' }).Count -eq 1) "Protected key $label has no false coverage."
+    }
+}
 $blocked = @($targetRows | Where-Object { $_.Sacl -eq 'Unknown' -or $_.Policy -eq 'Unknown' })
 Assert ($checkExit -eq [int]($blocked.Count -gt 0)) 'The exit code distinguishes blocked inspection from missing entries.'
 $afterControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
@@ -233,6 +238,8 @@ $missingKey = $subKey + '-absent'
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $mini 'config/audit_sacl_targets.json') -Encoding UTF8
 [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($subKey).Close()
 try {
+    $invalid = & $engine -NoLogo -NoProfile -NonInteractive -File $fixtureScript configure-sacl -Auto -MigrateServiceAuditing 2>&1 | Out-String
+    Assert ($LASTEXITCODE -eq 1 -and $invalid -match 'Incomplete service migration plan' -and $invalid -notmatch 'Enabling Object Access') 'An incomplete migration plan is refused before touching policy.'
     $fixtureDefault = Run 'fixture-default' $fixtureScript
     Assert (-not @(AuditRules $subKey | Where-Object { -not $_.IsInherited }).Count) 'The optional key is untouched by default.'
     $opt = & $engine -NoLogo -NoProfile -NonInteractive -File $fixtureScript configure-sacl -Auto -IncludeNoisy 2>&1 | Out-String

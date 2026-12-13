@@ -163,14 +163,52 @@ foreach ($script:catalogs in $false,$true) {
     Assert (($wsResult | Where-Object Id -like 'e06345a*').SaclStatus -eq $expected) 'WinSock catalog descendants are checked separately.'
 }
 
+# A missing optional service key is safe only on first inspection. Check that
+# access denials do not hide read errors or the loss of inherited coverage.
+& {
+    $protected = [pscustomobject]@{ Display = "$WelaServicesRoot\WdFilter\Parameters"; Mask = 2; Flags = 192 }
+    function Get-WelaIisSaclChange {
+        param($Target, [switch]$ExplicitScope)
+        if ($initialError) { throw [ComponentModel.Win32Exception]::new($initialError) }
+        [pscustomobject]@{ Before = 'old'; After = 'new' }
+    }
+    function Set-WelaServiceImage { param($Target,$Change) throw [ComponentModel.Win32Exception]::new($writeError) }
+    function Read-WelaIisSaclAces { param($Target) if ($inherited) { Ace 2 210 } }
+    $initialError = 2
+    Assert ((Set-WelaServiceEntry $protected -AllowAbsent) -eq 'Absent') 'Optional initially missing keys are skipped.'
+    $initialError = 5
+    $denied = $false
+    try { $null = Set-WelaServiceEntry $protected -AllowAbsent } catch { $denied = $_.Exception.GetBaseException().NativeErrorCode -eq 5 }
+    Assert $denied 'Access denied on the initial inspection is a failure even for Defender.'
+    $initialError = 0
+    $writeError = 2
+    $disappeared = $false
+    try { $null = Set-WelaServiceEntry $protected -AllowAbsent } catch { $disappeared = $_.Exception.GetBaseException().NativeErrorCode -eq 2 }
+    Assert $disappeared 'A key disappearing during configuration blocks migration.'
+    $writeError = 5
+    $inherited = $true
+    $denied = $false
+    try { $null = Set-WelaServiceEntry $protected } catch { $denied = $_.Exception.GetBaseException().NativeErrorCode -eq 5 }
+    Assert $denied 'Protected keys with an inherited audit cannot be skipped during migration.'
+    $inherited = $false
+    Assert ((Set-WelaServiceEntry $protected) -eq 'Protected') 'A protected Defender key with no inherited audit is reported separately.'
+    $protected.Display = "$WelaServicesRoot\Example\Parameters"
+    $denied = $false
+    try { $null = Set-WelaServiceEntry $protected } catch { $denied = $_.Exception.GetBaseException().NativeErrorCode -eq 5 }
+    Assert $denied 'The protected-key exception does not apply to other services.'
+}
+
 # Any enumeration or replacement failure blocks legacy removal. Only genuine
 # missing optional keys are allowed to pass as absent.
 $script:attempts = 0
 $script:retired = 0
 function Set-WelaServiceEntry {
-    param($Target)
+    param($Target, [switch]$AllowAbsent)
     $script:attempts++
-    if ($Target.Display.Contains('\Example[1]\')) { throw [ComponentModel.Win32Exception]::new($script:winError) }
+    if ($Target.Display.Contains('\Example[1]\')) {
+        if ($AllowAbsent -and $script:winError -eq 2) { return 'Absent' }
+        throw [ComponentModel.Win32Exception]::new($script:winError)
+    }
     'Present'
 }
 function Get-WelaServiceTrim {
@@ -186,10 +224,11 @@ $script:winError = 2
 $script:attempts = 0
 Set-WelaServiceAuditing $svcDefs 6>$null
 Assert ($script:retired -eq 2 -and $script:attempts -eq $expanded.Count) 'Absent optional service keys do not prevent inspection of both legacy entries.'
-function Get-WelaServiceNames { throw [UnauthorizedAccessException]::new('fixture') }
+$script:enumerations = 0
+function Get-WelaServiceNames { $script:enumerations++; throw [UnauthorizedAccessException]::new('fixture') }
 $script:attempts = 0
 $blocked = @(Get-WelaSaclObjects $svcDefs | Where-Object Status -eq Unknown)
-Assert ($blocked.Count -eq 2) 'An enumeration error leaves both service templates Unknown.'
+Assert ($blocked.Count -eq 2 -and $script:enumerations -eq 1) 'An enumeration error leaves both service templates Unknown.'
 $rejected = $false
 try { Set-WelaServiceAuditing $svcDefs -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Cannot enumerate' }
 Assert ($rejected -and -not $script:attempts) 'No service writes after failed enumeration.'
@@ -211,8 +250,21 @@ function Get-WelaServiceTrim {
 Complete-WelaServiceMigration $mockRoots 6>$null
 Assert (-not $script:writes.Count) 'Ordinary configuration keeps old entries in place.'
 $rejected = $false
+try { Complete-WelaServiceMigration $mockRoots @($rootDef) -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'replacement audit entry is missing' }
+Assert ($rejected -and -not $script:writes.Count) 'A replacement lost after the initial installation stops both removals.'
+$rejected = $false
 try { Complete-WelaServiceMigration $mockRoots -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Could not verify the upgrade' }
 Assert ($rejected -and ($script:writes -join ',') -eq "$WelaWinSockParameters,$WelaServicesRoot") 'Verify the narrower child first and remove the parent last.'
 Assert ($script:restored -contains "$WelaWinSockParameters|194|6" -and $script:restored -contains "$WelaServicesRoot|194|65542") 'Restore the prior audit rights if migration verification fails.'
+
+# A concurrent edit on the second key must not be rolled back by WELA.
+$script:restored = @()
+function Set-WelaServiceImage {
+    param($Target, $Change)
+    if ($Target.Display -eq $WelaServicesRoot) { throw 'concurrent edit' }
+}
+$rejected = $false
+try { Complete-WelaServiceMigration $mockRoots -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'concurrent edit' }
+Assert ($rejected -and $script:restored.Count -eq 1 -and $script:restored[0] -eq "$WelaWinSockParameters|194|6") 'Only undo entries actually changed by this run.'
 
 [Console]::WriteLine("PASS: $script:assertions SACL coverage assertions.")
