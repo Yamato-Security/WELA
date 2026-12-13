@@ -172,12 +172,13 @@ instance roots and verifies those entries before retiring the old tree-wide audi
 creates missing service keys. In `SOFTWARE\Classes\*\ShellEx` the asterisk is a literal key.
 
 Service summaries separate added, present, absent, protected and failed keys. Windows may deny
-writes to `WdFilter\Parameters` and `WdNisSvc\Parameters`. WELA reports a denied write as
+writes to `WdFilter\Parameters`, `WdNisSvc\Parameters` and `WdFilter\Instances`.
+WELA reports a denied write as
 `protected` only after checking that migration cannot remove an inherited audit for that right.
 Other service errors block migration and return a nonzero exit code.
 
-Read-only inspection never tests a write. For the default `Services\*\Parameters` template,
-`ProtectedScope` lists those two known Defender paths separately when readable but missing
+Read-only inspection never tests a write. For the default service templates,
+`ProtectedScope` lists those three known Defender paths separately when readable but missing
 the required entry and without an inherited audit to preserve. They contribute no verified
 coverage. The rule can be `Ready` for the remaining keys only if at least one is verified and
 none are missing or unreadable. Check `SaclReason` for the exceptions. Rerun `configure-sacl`

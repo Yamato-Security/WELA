@@ -322,6 +322,17 @@ foreach ($script:catalogs in $false,$true) {
     Assert $denied 'Protected keys with an inherited audit cannot be skipped during migration.'
     $inherited = $false
     Assert ((Set-WelaServiceEntry $protected) -eq 'Protected') 'A protected Defender key with no inherited audit is reported separately.'
+    $driver = ($expanded | Where-Object Display -eq "$WelaServicesRoot\Example[1]\Instances").PSObject.Copy()
+    $driver.Display = "$WelaServicesRoot\WdFilter\Instances"
+    Assert ((Set-WelaServiceEntry $driver) -eq 'Protected') 'A denied Defender minifilter key without inherited coverage is reported.'
+    Assert ((Read-WelaSaclObjects $driver $policies).Sacl -eq 'ProtectedScope') 'Report a readable, uncovered Defender instance in its own scope.'
+    $inherited = $true
+    $denied = $false
+    try { $null = Set-WelaServiceEntry $driver } catch { $denied = $_.Exception.GetBaseException().NativeErrorCode -eq 5 }
+    Assert $denied 'Never retire instance auditing inherited by a protected key.'
+    $inherited = $false
+    $driver.Display = "$WelaServicesRoot\OtherFilter\Instances"
+    Assert ((Read-WelaSaclObjects $driver $policies).Sacl -eq 'Missing') 'Other driver roots must have their own auditing.'
     $protected.Display = "$WelaServicesRoot\Example\Parameters"
     $denied = $false
     try { $null = Set-WelaServiceEntry $protected } catch { $denied = $_.Exception.GetBaseException().NativeErrorCode -eq 5 }

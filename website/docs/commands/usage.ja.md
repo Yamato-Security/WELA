@@ -89,9 +89,9 @@ Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
 
 レジストリで`*`を展開するのは`Services\*\Parameters`、`Services\*\NetworkProvider`、`Services\*\Instances`、`Services\*\Parameters\Instances`のサービス名だけです。後者2つは[ミニフィルターの新旧の配置](https://learn.microsoft.com/ja-jp/windows-hardware/drivers/ifs/creating-an-inf-file-for-a-minifilter-driver)に対応し、ドライバーの高度の変更を監査します。`Services\null\Instance`も対象です。既存のインスタンスキーに継承可能な`SetValue`監査を設定し、その設定を確認してから従来のツリー全体の監査を解除します。存在しないサービスキーは作成しません。`SOFTWARE\Classes\*\ShellEx`の`*`は文字どおり`*`という名前のキーです。
 
-サービスの監査結果は、新規追加、設定済み、対象なし、保護対象、失敗の件数に分けて表示します。Windowsが`WdFilter\Parameters`または`WdNisSvc\Parameters`への書き込みを拒否した場合は、移行によって失われる継承元の監査エントリがないことを確認できた場合に限り、該当するキーを`protected`として表示し、処理を続行します。その他のサービス監査エラーが発生した場合は移行を中止し、終了コードは0以外になります。
+サービスの監査結果は、新規追加、設定済み、対象なし、保護対象、失敗の件数に分けて表示します。Windowsが`WdFilter\Parameters`、`WdNisSvc\Parameters`、`WdFilter\Instances`のいずれかへの書き込みを拒否した場合は、移行によって失われる継承元の監査エントリがないことを確認できた場合に限り、該当するキーを`protected`として表示し、処理を続行します。その他のサービス監査エラーが発生した場合は移行を中止し、終了コードは0以外になります。
 
-読み取り専用の監査では書き込みの可否をテストしません。既定の`Services\*\Parameters`のうち、上記2つのDefenderキーが読み取り可能で必要な監査エントリがなく、保護すべき継承エントリもない場合は`ProtectedScope`に分類します。これらのキーは確認済み件数に含めません。残りの対象を1件以上確認でき、設定の不足や読み取りエラーがなければ`Ready`と判定します。除外したキーは`SaclReason`で確認してください。サービスをインストールした後は、新しいサブキーも対象に含めるため`configure-sacl`を再実行してください。
+読み取り専用の監査では書き込みの可否をテストしません。既定のサービス監査対象のうち、上記3つのDefenderキーが読み取り可能で必要な監査エントリがなく、保護すべき継承エントリもない場合は`ProtectedScope`に分類します。これらのキーは確認済み件数に含めません。残りの対象を1件以上確認でき、設定の不足や読み取りエラーがなければ`Ready`と判定します。除外したキーは`SaclReason`で確認してください。サービスをインストールした後は、新しいサブキーも対象に含めるため`configure-sacl`を再実行してください。
 
 `WinSock2\Parameters`の`AutodialDLL`値の変更と、WinSockのプロトコルカタログおよび名前空間カタログの変更は別々に確認します。既定では`Parameters`直下の値の変更を監査します。イベントが大量に発生するカタログ配下は対象外なので、カタログを監視するルールの判定が`Missing`になる場合があります。
 

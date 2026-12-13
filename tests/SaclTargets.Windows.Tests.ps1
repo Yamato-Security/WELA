@@ -185,13 +185,17 @@ foreach ($name in 'WdFilter','WdNisSvc') {
     }
 }
 $dll = @($ruleRows | Where-Object Id -like '7d12e91a-*')
-$exceptions = @($targetRows | Where-Object Sacl -eq ProtectedScope)
+$exceptions = @($targetRows | Where-Object { $_.Sacl -eq 'ProtectedScope' -and $_.Key -eq "HKLM:\$svc\*\Parameters" })
 Assert ($dll.Count -eq 1 -and $dll[0].SaclStatus -eq 'Ready' -and [int]$dll[0].Verified -gt 0 -and [int]$dll[0].Unverified -eq 0 -and [int]$dll[0].ProtectedScope -eq $exceptions.Count) 'ServiceDll is verified on the applicable keys, with protected exceptions listed separately.'
 foreach ($excluded in $exceptions) {
     Assert ($dll[0].SaclReason.Contains($excluded.Object)) "Rule report identifies $($excluded.Object)."
 }
 $instanceKeys = @("HKLM:\$svc\*\Instances","HKLM:\$svc\*\Parameters\Instances","HKLM:\$svc\null\Instance")
-$installedInstances = @($targetRows | Where-Object { $_.Key -in $instanceKeys -and $_.Sacl -ne 'Absent' })
+$driverExceptions = @($targetRows | Where-Object { $_.Key -in $instanceKeys -and $_.Sacl -eq 'ProtectedScope' })
+foreach ($row in $driverExceptions) {
+    Assert ($row.Object -eq "HKLM:\$svc\WdFilter\Instances" -and $first.Contains("[WARN] $($row.Object) : Windows denied")) 'Only a denied Defender instance key was excluded from the driver template.'
+}
+$installedInstances = @($targetRows | Where-Object { $_.Key -in $instanceKeys -and $_.Sacl -notin 'Absent','ProtectedScope' })
 Assert ($installedInstances.Count -gt 0) 'At least one instance subtree was present for migration.'
 foreach ($row in $installedInstances) {
     $entries = @(AuditRules $row.Object.Substring(6) | Where-Object {
@@ -200,7 +204,7 @@ foreach ($row in $installedInstances) {
     })
     Assert ($row.Sacl -eq 'Present' -and $entries.Count -gt 0) "An explicit, inheritable SetValue entry survived migration on $($row.Object)."
 }
-Assert (@($ruleRows | Where-Object { $_.Id -like '42144fcb-*' -and $_.SaclStatus -eq 'Ready' }).Count -eq 1) 'Installed minifilter instance trees keep Sysmon altitude auditing after migration.'
+Assert (@($ruleRows | Where-Object { $_.Id -like '42144fcb-*' -and $_.SaclStatus -eq 'Ready' -and [int]$_.ProtectedScope -eq $driverExceptions.Count }).Count -eq 1) 'Installed minifilter instance trees keep Sysmon altitude auditing after migration.'
 Write-Host "Verified instance roots after migration: $($installedInstances.Count). ServiceDll verified: $($dll[0].Verified), exceptions: $($exceptions.Count)."
 $blocked = @($targetRows | Where-Object { $_.Sacl -eq 'Unknown' -or $_.Policy -eq 'Unknown' })
 Assert ($checkExit -eq [int]($blocked.Count -gt 0)) 'The exit code distinguishes blocked inspection from missing entries.'

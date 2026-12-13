@@ -428,11 +428,14 @@ function Get-WelaSaclPolicies {
 }
 
 function Test-WelaDefenderServiceTarget {
-    # Only the stock, direct SetValue template can have this scope exception.
+    # Only the stock templates and exact keys Windows protects are in scope.
     param($Target)
-    return ($Target.Group -eq 'default' -and $Target.Kind -eq 'Registry' -and
-        $Target.Key -eq "$script:WelaServicesRoot\*\Parameters" -and $Target.Mask -eq 2 -and $Target.Flags -eq 192 -and
-        $Target.Display -in "$script:WelaServicesRoot\WdFilter\Parameters","$script:WelaServicesRoot\WdNisSvc\Parameters")
+    if ($Target.Group -ne 'default' -or $Target.Kind -ne 'Registry' -or $Target.Mask -ne 2) { return $false }
+    if ($Target.Key -eq "$script:WelaServicesRoot\*\Parameters" -and $Target.Flags -eq 192) {
+        return ($Target.Display -in "$script:WelaServicesRoot\WdFilter\Parameters","$script:WelaServicesRoot\WdNisSvc\Parameters")
+    }
+    return ($Target.Key -eq "$script:WelaServicesRoot\*\Instances" -and $Target.Flags -eq 194 -and
+        $Target.Display -eq "$script:WelaServicesRoot\WdFilter\Instances")
 }
 
 function Test-WelaInheritedServiceAudit {
