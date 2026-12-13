@@ -47,6 +47,39 @@ Australian Signals Directorateの推奨設定を自動で適用する:
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
 
+## configure-sacl
+`configure-sacl`コマンドは、HayabusaとSigmaのSecurityチャネルのルールが監視するレジストリキーとファイルに監査エントリ(SACL)を追加します。ファイルシステム、レジストリ、ハンドル操作のサブカテゴリで成功と失敗の監査を有効にし、各対象に`Everyone`の監査エントリを1つ追加します。これにより、すべてのファイルとレジストリキーではなく、対象のオブジェクトについてだけSecurity 4656、4657、4663イベントが記録されます。
+
+対象は`config/audit_sacl_targets.json`に定義されています(`update-rules`で最新のリストをダウンロードできます):
+
+| セクション | 対象 | オブジェクトが存在しない場合 |
+| --- | --- | --- |
+| `registry` | HKLMのキー | キーを作成し、後からの書き込みも監査されるようにします |
+| `registry_existing` | HKLMのキー | スキップします |
+| `user_registry` | 各ユーザーのハイブとDefaultプロファイル | キーを作成します |
+| `user_registry_existing` | 各ユーザーのハイブとDefaultプロファイル | スキップします |
+| `files` | マシン全体のファイルとフォルダー | スキップします |
+| `user_files` | 各ユーザープロファイル内のパス | スキップします |
+
+`*_existing`セクションのキーは作成しません。空のキーでもWindowsの動作が変わったり、他の検知ルールが反応したりするキーがあるためです。たとえば`Control\MiniNt`キーがあるとWindowsはコンピューターをWindows PEとして扱い、イベントログの記録が止まります。また、`Windows Error Reporting\LocalDumps`キーがあるとすべてのプロセスのクラッシュダンプが有効になります。古いバージョンのWELAはこれらのセクションを読まないため、更新された設定ファイルでも無視されます。
+
+`"propagation": "NoPropagateInherit"`を指定したエントリは、そのキーと直下のサブキーだけを対象にします。WELAはこれを`HKLM\SYSTEM\CurrentControlSet\Control`に使用し、`Control`ツリー全体を監査せずに、`SafeBoot\AlternateShell`、`Terminal Server\fDenyTSConnections`、後から作成された`MiniNt`キーなどの値の変更を記録します。
+
+グループポリシーが変更された設定を適用したときや、ソフトウェア、プリンタードライバー、証明書をインストールしたときは、監査対象のキーの一部に書き込みが発生するため、4657イベントがまとまって記録されます。
+
+対象外: `UsrClass.dat`のユーザーごとのクラス(ユーザーごとのCOMハイジャックとshell openハイジャック)、ネットワーク共有にリダイレクトされたAppData、必須プロファイル。改ざん防止機能で保護されたDefenderのキーはスキップとして報告されます。
+
+#### `configure-sacl` command examples
+確認プロンプトを表示してから適用する:
+```
+./WELA.ps1 configure-sacl
+```
+
+確認プロンプトなしで適用する:
+```
+./WELA.ps1 configure-sacl -Auto
+```
+
 ## iis-auditing
 `iis-auditing`コマンドは、IISサーバーで**NemesIIS (CVE-2026-142748)**と**IIS2Bleed (CVE-2026-145705)**の検知、およびKumadeの**IISアクセス制御バイパス(CVE-2026-105519)**のログチェックに必要なログ設定を確認し、必要に応じて設定します。
 ルールの種類によって読むログが異なります:

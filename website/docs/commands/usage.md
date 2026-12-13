@@ -74,6 +74,53 @@ Apply Australian Signals Directorate's recommended settings without confirmation
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
 
+## configure-sacl
+The `configure-sacl` command adds audit entries (SACLs) to the registry keys and files that the
+Hayabusa and Sigma Security-channel rules watch. It enables success and failure auditing for the File
+System, Registry and Handle Manipulation subcategories and adds one `Everyone` audit entry to each
+target. Windows then writes Security 4656, 4657 and 4663 events for those objects only, instead of for
+every file and registry key.
+
+The targets are listed in `config/audit_sacl_targets.json` (`update-rules` downloads the latest list):
+
+| Section | Applies to | If the object is absent |
+| --- | --- | --- |
+| `registry` | HKLM keys | WELA creates the key, so a later write is audited |
+| `registry_existing` | HKLM keys | Skipped |
+| `user_registry` | Each user hive and the Default profile | WELA creates the key |
+| `user_registry_existing` | Each user hive and the Default profile | Skipped |
+| `files` | Machine files and folders | Skipped |
+| `user_files` | Paths under each user profile | Skipped |
+
+The keys in the `*_existing` sections are never created, because for some of them an empty key
+changes Windows or sets off other detections. For example, a `Control\MiniNt` key makes Windows
+treat the computer as Windows PE and stops event logging, and a `Windows Error Reporting\LocalDumps`
+key turns on crash dumps for every process. Older WELA versions don't read these sections, so they
+ignore them in an updated config file.
+
+An entry with `"propagation": "NoPropagateInherit"` covers the key and its immediate subkeys only.
+WELA uses it on `HKLM\SYSTEM\CurrentControlSet\Control`. This catches values such as
+`SafeBoot\AlternateShell`, `Terminal Server\fDenyTSConnections` and a `MiniNt` key created later
+without auditing the whole `Control` tree.
+
+Expect bursts of 4657 events when Group Policy applies changed settings, and when software,
+printer drivers or certificates are installed. These write to some of the audited keys.
+
+Not covered: per-user classes in `UsrClass.dat` (per-user COM and shell-open hijacks),
+folder-redirected AppData on network shares, and mandatory profiles. Defender keys protected by
+Tamper Protection are reported as skipped.
+
+#### `configure-sacl` command examples
+Apply the targets after a confirmation prompt:
+```
+./WELA.ps1 configure-sacl
+```
+
+Apply the targets without a confirmation prompt:
+```
+./WELA.ps1 configure-sacl -Auto
+```
+
 ## iis-auditing
 The `iis-auditing` command checks, and optionally configures, the logging that the detections for
 **NemesIIS (CVE-2026-142748)** and **IIS2Bleed (CVE-2026-145705)** need on an IIS server, as well as

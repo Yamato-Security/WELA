@@ -1,5 +1,5 @@
 {
-  "description": "Targeted System Access Control Lists (SACLs) that make Object Access File System (4663), Registry (4657) and Handle Manipulation (4656/4658) auditing produce the events the Hayabusa/Sigma Security-channel rules rely on - WITHOUT enabling global file/registry auditing (which would flood). Only the specific autostart/persistence registry keys (ASEPs) and sensitive files referenced by the ruleset are audited. Principal is 'Everyone'. Registry keys use ContainerInherit so subkeys are covered. Objects that are absent on a given host (e.g. Wow6432Node on 32-bit, NTDS on non-DCs) are skipped. Per-user objects are handled via 'user_registry' and 'user_files': WELA enumerates every profile from ProfileList (plus C:\\Users\\Default so future users inherit the SACL), sets file SACLs under each profile, and sets registry SACLs on each user hive (loaded hives directly via HKU:\\<SID>, offline/Default hives by reg-load/unload of NTUSER.DAT). 'user_registry' keys are relative to the user hive root; 'user_files' paths are relative to the profile directory. Remaining edge cases (folder-redirected AppData on network shares, mandatory profiles) are not covered.",
+  "description": "Targeted System Access Control Lists (SACLs) that make Object Access File System (4663), Registry (4657) and Handle Manipulation (4656/4658) auditing produce the events the Hayabusa/Sigma Security-channel rules rely on - WITHOUT enabling global file/registry auditing (which would flood). Only the specific autostart/persistence registry keys (ASEPs) and sensitive files referenced by the ruleset are audited. Principal is 'Everyone'. Registry keys use ContainerInherit so subkeys are covered. Objects that are absent on a given host (e.g. Wow6432Node on 32-bit, NTDS on non-DCs) are skipped. Per-user objects are handled via 'user_registry' and 'user_files': WELA enumerates every profile from ProfileList (plus C:\\Users\\Default so future users inherit the SACL), sets file SACLs under each profile, and sets registry SACLs on each user hive (loaded hives directly via HKU:\\<SID>, offline/Default hives by reg-load/unload of NTUSER.DAT). 'user_registry' keys are relative to the user hive root; 'user_files' paths are relative to the profile directory. Remaining edge cases (folder-redirected AppData on network shares, mandatory profiles) are not covered. Keys in registry_existing and user_registry_existing are only audited where they already exist, because creating them would change Windows behavior (for example Control\\MiniNt or Windows Error Reporting\\LocalDumps); WELA versions that predate these sections ignore them. An entry with \"propagation\": \"NoPropagateInherit\" reaches only the key's immediate subkeys.",
   "registry": [
     {
       "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
@@ -281,6 +281,1621 @@
         "Delete"
       ],
       "note": "Service create/delete + ImagePath/ServiceDLL/Start edits on child keys (T1543.003). Inherited so 4657 on service value changes is captured (4697/7045 cover install only)."
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SilentProcessExit",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "SilentProcessExit monitor/LSASS dump (Potential Credential Dumping Via LSASS SilentProcessExit Technique)"
+    }
+  ],
+  "registry_existing": [
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellServiceObjects",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Explorer\\ShellServiceObjects (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellExecuteHooks",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Explorer\\ShellExecuteHooks (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnceEx",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "RunOnceEx (WOW64) (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\RunServices",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "RunServices (WOW64) (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\RunServicesOnce",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "RunServicesOnce (WOW64) (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\ShellServiceObjectDelayLoad",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "ShellServiceObjectDelayLoad (WOW64) (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SharedTaskScheduler",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Explorer\\SharedTaskScheduler (WOW64) (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Explorer\\ShellIconOverlayIdentifiers (WOW64) (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Browser Helper Objects",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Explorer\\Browser Helper Objects (WOW64) (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellServiceObjects",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Explorer\\ShellServiceObjects (WOW64) (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellExecuteHooks",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Explorer\\ShellExecuteHooks (WOW64) (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\Credential Providers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Authentication\\Credential Providers (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\Credential Provider Filters",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Authentication\\Credential Provider Filters (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\PLAP Providers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Authentication\\PLAP Providers (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Group Policy logon/startup scripts (CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Policies\\System Shell, UAC and logon notice values (UAC Disabled / CurrentVersion Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Explorer policy values (Explorer policy tampering rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Drivers32 codec/driver DLLs (CurrentVersion NT Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Drivers32 codec/driver DLLs (CurrentVersion NT Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Font Drivers",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Font Drivers (CurrentVersion NT Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "propagation": "NoPropagateInherit",
+      "note": "Values of Control's immediate subkeys and new subkeys such as MiniNt (CurrentControlSet Autorun Keys Modification / MiniNt / Terminal Server / CrashControl rules)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "RDP-Tcp InitialProgram/PortNumber/UserAuthentication (CurrentControlSet Autorun Keys / RDP Sensitive Settings Changed)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\Wds\\rdpwd",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "rdpwd StartupPrograms (CurrentControlSet Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SafeBoot",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Service registered for Safe Mode (Registry Persistence via Service in Safe Mode)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Providers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Print providers (CurrentControlSet Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Monitors",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Print monitors (CurrentControlSet Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Environments",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Printer driver installs (Suspicious printer driver / Mimikatz printer driver rules)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\NetworkProvider\\Order",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Network provider order (CurrentControlSet Autorun Keys / New NetworkProvider)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\BootVerificationProgram",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "BootVerificationProgram ImagePath (CurrentControlSet Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\AppCertDlls",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "AppCertDlls; not created, because Sysmon-based rules alert on its creation (Session Manager Autorun Keys / New DLL Added to AppCertDlls Registry Key)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\KnownDLLs",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "KnownDlls (Session Manager Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "System environment: COR_PROFILER and friends (Enabling COR Profiler Environment Variables)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Configuration Manager",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "EnablePeriodicBackup (Periodic Backup For System Registry Hives Enabled)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\Setup",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Setup CmdLine and FlowCloud PrintResponsor marker (Common Autorun Keys Modification / FlowCloud Registry Markers)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Folder\\ShellEx\\ExtShellFolderViews",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Folder\\ShellEx\\ExtShellFolderViews (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Folder\\ShellEx\\DragDropHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Folder\\ShellEx\\DragDropHandlers (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Folder\\ShellEx\\ColumnHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Folder\\ShellEx\\ColumnHandlers (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Directory\\Shellex\\DragDropHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Directory\\Shellex\\DragDropHandlers (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Directory\\Shellex\\CopyHookHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Directory\\Shellex\\CopyHookHandlers (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\AllFileSystemObjects\\ShellEx\\DragDropHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "AllFileSystemObjects\\ShellEx\\DragDropHandlers (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\*\\ShellEx\\ContextMenuHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "*\\ShellEx\\ContextMenuHandlers (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\*\\ShellEx\\PropertySheetHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "*\\ShellEx\\PropertySheetHandlers (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Directory\\Shellex\\ContextMenuHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Directory\\Shellex\\ContextMenuHandlers (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Directory\\Background\\ShellEx\\ContextMenuHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Directory\\Background\\ShellEx\\ContextMenuHandlers (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Drive\\ShellEx\\ContextMenuHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Drive\\ShellEx\\ContextMenuHandlers (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\CLSID\\{AC757296-3522-4E11-9862-C17BE5A1767E}\\Instance",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "CLSID {AC757296-3522-4E11-9862-C17BE5A1767E} instances (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\CLSID\\{ABE3B9A4-257D-4B97-BD1A-294AF496222E}\\Instance",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "CLSID {ABE3B9A4-257D-4B97-BD1A-294AF496222E} instances (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\CLSID\\{7ED96837-96F0-4812-B211-F13C24117ED3}\\Instance",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "CLSID {7ED96837-96F0-4812-B211-F13C24117ED3} instances (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\CLSID\\{083863F1-70DE-11d0-BD40-00A0C911CE86}\\Instance",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "CLSID {083863F1-70DE-11d0-BD40-00A0C911CE86} instances (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\Folder\\ShellEx\\ExtShellFolderViews",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Folder\\ShellEx\\ExtShellFolderViews (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\Folder\\ShellEx\\DragDropHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Folder\\ShellEx\\DragDropHandlers (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\Folder\\ShellEx\\ColumnHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Folder\\ShellEx\\ColumnHandlers (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\Directory\\Shellex\\DragDropHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Directory\\Shellex\\DragDropHandlers (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\Directory\\Shellex\\CopyHookHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Directory\\Shellex\\CopyHookHandlers (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\AllFileSystemObjects\\ShellEx\\DragDropHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "AllFileSystemObjects\\ShellEx\\DragDropHandlers (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\*\\ShellEx\\ContextMenuHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "*\\ShellEx\\ContextMenuHandlers (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\*\\ShellEx\\PropertySheetHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "*\\ShellEx\\PropertySheetHandlers (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\Directory\\Shellex\\ContextMenuHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Directory\\Shellex\\ContextMenuHandlers (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\Directory\\Background\\ShellEx\\ContextMenuHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Directory\\Background\\ShellEx\\ContextMenuHandlers (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\Drive\\ShellEx\\ContextMenuHandlers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Drive\\ShellEx\\ContextMenuHandlers (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\CLSID\\{AC757296-3522-4E11-9862-C17BE5A1767E}\\Instance",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "CLSID {AC757296-3522-4E11-9862-C17BE5A1767E} instances (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\CLSID\\{ABE3B9A4-257D-4B97-BD1A-294AF496222E}\\Instance",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "CLSID {ABE3B9A4-257D-4B97-BD1A-294AF496222E} instances (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\CLSID\\{7ED96837-96F0-4812-B211-F13C24117ED3}\\Instance",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "CLSID {7ED96837-96F0-4812-B211-F13C24117ED3} instances (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Classes\\CLSID\\{083863F1-70DE-11d0-BD40-00A0C911CE86}\\Instance",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "CLSID {083863F1-70DE-11d0-BD40-00A0C911CE86} instances (WOW64) (Classes Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Exefile\\shell\\open\\command",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Machine Exefile\\shell\\open\\command handler (Classes/Common Autorun Keys / UAC bypass shell-open rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Htmlfile\\shell\\open\\command",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Machine Htmlfile\\shell\\open\\command handler (Classes/Common Autorun Keys / UAC bypass shell-open rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\mscfile\\shell\\open\\command",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Machine mscfile\\shell\\open\\command handler (Classes/Common Autorun Keys / UAC bypass shell-open rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\Folder\\shell\\open\\command",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Machine Folder\\shell\\open\\command handler (Classes/Common Autorun Keys / UAC bypass shell-open rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\exefile\\shell\\runas\\command",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Machine exefile\\shell\\runas\\command handler (Classes/Common Autorun Keys / UAC bypass shell-open rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\ms-settings\\shell\\open\\command",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Machine ms-settings\\shell\\open\\command handler (Classes/Common Autorun Keys / UAC bypass shell-open rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\.exe",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": ".exe file association (Classes Autorun Keys / New File Association Using Exefile)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\.cmd",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": ".cmd file association (Classes Autorun Keys / New File Association Using Exefile)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\CLSID\\{52A2AAAE-085D-4187-97EA-8C30DB990436}",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "System COM server {52A2AAAE-085D-4187-97EA-8C30DB990436} (Persistence Via Hhctrl.ocx)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\CLSID\\{fdb00e52-a214-4aa1-8fba-4357bb0072ec}",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "System COM server {fdb00e52-a214-4aa1-8fba-4357bb0072ec} (Potential AMSI COM Server Hijacking)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\CLSID\\{c90250f3-4d7d-4991-9b69-a5c5bc1c2ae6}",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "System COM server {c90250f3-4d7d-4991-9b69-a5c5bc1c2ae6} (Potential PSFactoryBuffer COM Hijacking)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "System COM server {645FF040-5081-101B-9F08-00AA002F954E} (Registry Persistence Mechanisms in Recycle Bin)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\CLSID\\{CF4CC405-E2C5-4DDD-B3CE-5E7582D8C9FA}",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "System COM server {CF4CC405-E2C5-4DDD-B3CE-5E7582D8C9FA} (CVE-2021-31979 CVE-2021-33771 Exploits)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\CLSID\\{7C857801-7381-11CF-884D-00AA004B2E24}",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "System COM server {7C857801-7381-11CF-884D-00AA004B2E24} (CVE-2021-31979 CVE-2021-33771 Exploits)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows CE Services\\AutoStartOnConnect",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Windows CE Services autostart (Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows CE Services\\AutoStartOnDisconnect",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Windows CE Services autostart (Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows CE Services\\AutoStart",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Windows CE Services autostart (WOW64) (Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Internet Explorer\\UrlSearchHooks",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE UrlSearchHooks (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Internet Explorer\\Desktop\\Components",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Desktop\\Components (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Internet Explorer\\Toolbar",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Toolbar (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Internet Explorer\\Extensions",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Extensions (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Internet Explorer\\Explorer Bars",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Explorer Bars (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Office\\Word\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Word add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Office\\Excel\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Excel add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Office\\PowerPoint\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "PowerPoint add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Office\\Outlook\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Outlook add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Office\\Onenote\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Onenote add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Office\\Access\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Access add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Internet Explorer\\Toolbar",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Toolbar (WOW64) (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Internet Explorer\\Extensions",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Extensions (WOW64) (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Internet Explorer\\Explorer Bars",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Explorer Bars (WOW64) (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Office\\Word\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Word add-ins (WOW64) (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Office\\Excel\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Excel add-ins (WOW64) (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Office\\PowerPoint\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "PowerPoint add-ins (WOW64) (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Office\\Outlook\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Outlook add-ins (WOW64) (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Office\\Onenote\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Onenote add-ins (WOW64) (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Office\\Access\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Access add-ins (WOW64) (Office Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "WDigest UseLogonCredential / IsCredGuardEnabled (Wdigest Enable UseLogonCredential)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\SCHANNEL\\Protocols",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "TLS protocol versions (Old TLS1.0/TLS1.1 Protocol Version Enabled)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\OSConfig",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "OSConfig Security Packages (Security Support Provider (SSP) Added to LSA Configuration)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\MSV1_0",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "NTLM client/server settings (NetNTLM Downgrade Attack - Registry)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\JD",
+      "inherit": false,
+      "rights": [
+        "QueryValues"
+      ],
+      "note": "SysKey component JD read (SysKey Registry Keys Access)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\GBG",
+      "inherit": false,
+      "rights": [
+        "QueryValues"
+      ],
+      "note": "SysKey component GBG read (SysKey Registry Keys Access)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\Skew1",
+      "inherit": false,
+      "rights": [
+        "QueryValues"
+      ],
+      "note": "SysKey component Skew1 read (SysKey Registry Keys Access)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\Data",
+      "inherit": false,
+      "rights": [
+        "QueryValues"
+      ],
+      "note": "SysKey component Data read (SysKey Registry Keys Access)"
+    },
+    {
+      "path": "HKLM:\\SAM",
+      "inherit": false,
+      "rights": [
+        "QueryValues"
+      ],
+      "note": "SAM hive handle requests (SAM Registry Hive Handle Request)"
+    },
+    {
+      "path": "HKLM:\\SAM\\SAM\\Domains\\Account\\Users\\Names",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Local account names, including hidden $ accounts (Creation of a Local Hidden User Account by Registry)"
+    },
+    {
+      "path": "HKLM:\\SECURITY\\Policy\\Secrets",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "LSA secrets store (SNAKE Malware Covert Store Registry Key)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\LsaExtensionConfig",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "LSA extensions (DLL Load via LSASS)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "VBS/HVCI/Credential Guard settings (Windows Credential Guard Disabled / HVCI Disabled)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\CI",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Code Integrity: vulnerable driver blocklist, HVCI disallowed images (Windows Vulnerable Driver Blocklist Disabled)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "ETW autologger sessions (Potential AutoLogger Sessions Tampering)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Keyboard layout IME files (Suspicious Path In Keyboard Layout IME File Registry Value)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Defender policy: real-time protection, exclusions, PUA protection, UX lockdown (Defender policy tampering rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender Security Center",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Windows Security app policy (Windows Defender Security Center policy rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "System policy, e.g. SmartScreen and logon scripts (system policy tampering rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "PowerShell script block, module and transcription logging policy (PowerShell logging disabled rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\EventLog",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Event log size and retention policy (event log policy tampering rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\WindowsFirewall",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Firewall profile policy (Windows Firewall disabled via policy rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "RDP policy: shadowing, unsolicited Remote Assistance (RDP Sensitive Settings Changed)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\SystemRestore",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "DisableSR/DisableConfig policy (Registry Disable System Restore)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeviceGuard",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "VBS/Credential Guard policy (Windows Credential Guard Disabled)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Appx",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Sideloading policy (AllowAllTrustedApps rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppInstaller",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "ms-appinstaller protocol policy (App Installer policy rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\ScriptedDiagnostics",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Scripted diagnostics policy (ScriptedDiagnostics rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Windows Recall/AI policy (Windows Recall Feature Enabled rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\OOBE",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "OOBE privacy policy (OOBE policy rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Explorer",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Explorer policy (Explorer policy tampering rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Control Panel",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Screensaver policy, e.g. Desktop\\Scrnsave.exe (Common Autorun Keys Modification)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Edge policy (Edge policy tampering rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\SystemCertificates\\Root\\Certificates",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Group Policy root certificates (New Root Certificate Installed rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\SystemCertificates\\CA\\Certificates",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Group Policy intermediate certificates (New Root Certificate Installed rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\SystemCertificates\\AuthRoot\\Certificates",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Group Policy third-party roots (New Root Certificate Installed rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows Defender\\Features",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Defender Features (Disable Tamper Protection / Threat Severity Default Action / Controlled Folder Access rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows Defender\\Threats",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Defender Threats (Disable Tamper Protection / Threat Severity Default Action / Controlled Folder Access rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows Defender\\Real-Time Protection",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Defender Real-Time Protection (Disable Tamper Protection / Threat Severity Default Action / Controlled Folder Access rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows Defender\\Spynet",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Defender Spynet (Disable Tamper Protection / Threat Severity Default Action / Controlled Folder Access rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Defender Windows Defender Exploit Guard (Disable Tamper Protection / Threat Severity Default Action / Controlled Folder Access rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Security Center",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "UACDisableNotify and Security Center overrides (UAC Notification Disabled)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WINEVT\\Channels",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Event log channel Enabled/ChannelAccess (Disable Windows Event Logging Via Registry / Change Winevt Channel Access Permission)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WINEVT\\Publishers",
+      "inherit": true,
+      "rights": [
+        "Delete"
+      ],
+      "note": "Event publisher removal (Sysmon Channel Reference Deletion)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\PowerShell\\1\\ShellIds\\Microsoft.PowerShell",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "PowerShell execution policy (Potential PowerShell Execution Policy Tampering)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Developer mode / sideloading (Potential Signing Bypass Via Windows Developer Features)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AeDebug",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Just-in-time debugger (AeDebug debugger persistence rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows NT\\CurrentVersion\\AeDebug",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Just-in-time debugger (WOW64)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\Hangs",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "WerFault ReflectDebugger/Debugger (Potential WerFault ReflectDebugger Registry Value Abuse)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Local crash dumps incl. LSASS dump type (LSASS dump via WER LocalDumps rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\.NETFramework",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "DbgManagedDebugger (Potential Registry Persistence Attempt Via DbgManagedDebugger)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\.NETFramework",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "DbgManagedDebugger (WOW64)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Ports",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Printer ports (CVE-2020-1048 Exploitation Attempt - Suspicious New Printer Ports)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Netsh",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Netsh helper DLLs (Netsh helper persistence rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Netsh",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Netsh helper DLLs (WOW64)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Custom",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Application shims (shim database persistence rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\InstalledSDB",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Installed shim databases (shim database persistence rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Accessibility AT configuration (Accessibility tools persistence rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "App Paths, e.g. cmmgr32.exe UAC bypass (App Paths persistence rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VolumeCaches",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Disk Cleanup handlers (Persistence Via Disk Cleanup Handler)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "MyComputer BackupPath/CleanupPath (Potential Persistence Via MyComputer Registry Keys)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\AMSI\\Providers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "AMSI provider registration (AMSI provider tampering rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Cryptography\\OID",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "SIP/trust provider registration (SIP or trust provider hijack rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Cryptography\\Providers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Cryptography trust providers (trust provider hijack rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\AMSI\\Providers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "AMSI provider registration (AMSI provider tampering rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Cryptography\\OID",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "SIP/trust provider registration (SIP or trust provider hijack rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Cryptography\\Providers",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Cryptography trust providers (trust provider hijack rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\SystemCertificates\\Root\\Certificates",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Machine root certificates (New Root Certificate Installed rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\EnterpriseCertificates\\Root\\Certificates",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Enterprise root certificates (New Root Certificate Installed rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Event Viewer",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Event Viewer MicrosoftRedirectionURL (Potential Persistence Via Event Viewer Events.asp)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows Script\\Settings",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "WSH AmsiEnable (Windows Script Host AMSI tampering rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Attachments",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Attachment Manager (attachment zone downgrade rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Associations",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Low-risk file types (attachment zone downgrade rules)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "DisableSR/DisableConfig (Registry Disable System Restore)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\ADHealthAgent",
+      "inherit": false,
+      "rights": [
+        "QueryValues"
+      ],
+      "note": "Azure AD Connect Health agent keys (Azure AD Health Service Agents Registry Keys Access)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Microsoft Online\\Reporting\\MonitoringAgent",
+      "inherit": false,
+      "rights": [
+        "QueryValues"
+      ],
+      "note": "Azure AD Connect Health monitoring agent (Azure AD Health Monitoring Agent Registry Keys Access)"
     }
   ],
   "user_registry": [
@@ -382,6 +1997,337 @@
         "SetValue"
       ],
       "note": "Outlook add-in persistence (T1137.006)"
+    },
+    {
+      "key": "Software\\Sysinternals",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Sysinternals EULA acceptance (PUA - Sysinternals Tools Execution / Renamed Sysinternals Tools - Registry)"
+    }
+  ],
+  "user_registry_existing": [
+    {
+      "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Run dialog history (Potentially Suspicious Command Executed Via Run Dialog Box)"
+    },
+    {
+      "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TypedPaths",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Explorer typed paths (TypedPaths rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Per-user system policies, wallpaper lock (Potentially Suspicious Desktop Background Change)"
+    },
+    {
+      "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\ActiveDesktop",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "NoChangingWallpaper (Potentially Suspicious Desktop Background Change)"
+    },
+    {
+      "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Per-user Explorer policies (Explorer policy tampering rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Attachments",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Attachment Manager (attachment zone downgrade rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Associations",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Low-risk file types (attachment zone downgrade rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\Windows\\CurrentVersion\\ImmersiveShell",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Action Center (Disable Windows Security Center Notifications)"
+    },
+    {
+      "key": "Software\\Microsoft\\Windows Script\\Settings",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "WSH AmsiEnable (Windows Script Host AMSI tampering rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\PowerShell\\1\\ShellIds\\Microsoft.PowerShell",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Per-user PowerShell execution policy (Potential PowerShell Execution Policy Tampering)"
+    },
+    {
+      "key": "Software\\Policies\\Microsoft\\Windows\\System",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Per-user system policy, e.g. DisableCMD (system policy tampering rules)"
+    },
+    {
+      "key": "Software\\Policies\\Microsoft\\Windows\\Explorer",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Per-user Explorer policy (Explorer policy tampering rules)"
+    },
+    {
+      "key": "Software\\Policies\\Microsoft\\Windows\\Control Panel",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Per-user screensaver policy (Common Autorun Keys Modification)"
+    },
+    {
+      "key": "Software\\Policies\\Microsoft\\Windows\\PowerShell",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Per-user PowerShell logging policy (PowerShell logging disabled rules)"
+    },
+    {
+      "key": "Software\\Policies\\Microsoft\\Office",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Office macro and Protected View policy (Office security policy rules)"
+    },
+    {
+      "key": "Keyboard Layout\\Preload",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Keyboard layouts loaded at logon (Suspicious Keyboard Layout Load)"
+    },
+    {
+      "key": "Keyboard Layout\\Substitutes",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Keyboard layout substitutes (Suspicious Keyboard Layout Load)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\Word\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Word add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\Excel\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Excel add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\PowerPoint\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "PowerPoint add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\Onenote\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Onenote add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\Access\\Addins",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Access add-ins (Office Autorun Keys Modification)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\16.0\\Word\\Security",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Office 16.0 Word security: macros, VBOM, Protected View, Trusted Locations and Documents (Office macro/security setting rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\16.0\\Excel\\Security",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Office 16.0 Excel security: macros, VBOM, Protected View, Trusted Locations and Documents (Office macro/security setting rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\16.0\\PowerPoint\\Security",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Office 16.0 PowerPoint security: macros, VBOM, Protected View, Trusted Locations and Documents (Office macro/security setting rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\16.0\\Access\\Security",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Office 16.0 Access security: macros, VBOM, Protected View, Trusted Locations and Documents (Office macro/security setting rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\16.0\\Outlook\\Security",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Office 16.0 Outlook security: macros, VBOM, Protected View, Trusted Locations and Documents (Office macro/security setting rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\16.0\\Common\\Security",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Office 16.0 Common security: macros, VBOM, Protected View, Trusted Locations and Documents (Office macro/security setting rules)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\16.0\\Outlook",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Outlook LoadMacroProviderOnBoot (Potential Persistence Via Outlook LoadMacroProviderOnBoot Setting)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\16.0\\Outlook\\WebView",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Outlook folder home pages (Potential Persistence Via Outlook Home Page)"
+    },
+    {
+      "key": "Software\\Microsoft\\Office\\16.0\\Outlook\\Today",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "Outlook Today page (Potential Persistence Via Outlook Today Page)"
+    },
+    {
+      "key": "Software\\Microsoft\\Internet Explorer\\UrlSearchHooks",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE UrlSearchHooks (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "key": "Software\\Microsoft\\Internet Explorer\\Desktop\\Components",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Desktop\\Components (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "key": "Software\\Microsoft\\Internet Explorer\\Toolbar",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Toolbar (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "key": "Software\\Microsoft\\Internet Explorer\\Extensions",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Extensions (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "key": "Software\\Microsoft\\Internet Explorer\\Explorer Bars",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "IE Explorer Bars (Internet Explorer / Common Autorun Keys Modification)"
     }
   ],
   "user_files": [
@@ -475,6 +2421,24 @@
         "ExecuteFile"
       ],
       "note": "Shadow copy tooling"
+    },
+    {
+      "path": "%ProgramFiles(x86)%\\ScreenConnect\\App_Extensions",
+      "inherit": true,
+      "rights": [
+        "CreateFiles",
+        "WriteData"
+      ],
+      "note": "ScreenConnect extensions (CVE-2024-1708 - ScreenConnect Path Traversal Exploitation)"
+    },
+    {
+      "path": "%ProgramFiles%\\ScreenConnect\\App_Extensions",
+      "inherit": true,
+      "rights": [
+        "CreateFiles",
+        "WriteData"
+      ],
+      "note": "ScreenConnect extensions (CVE-2024-1708 - ScreenConnect Path Traversal Exploitation)"
     }
   ]
 }

@@ -1617,12 +1617,26 @@ function Set-RegistryAuditSacl {
     # unreliable on the registry provider, so we open the key with the .NET API (which honors the
     # enabled SeSecurityPrivilege for SACL read/write). CreateSubKey is idempotent - it opens the key
     # if it exists and provisions it if absent, so an ASEP created later still inherits the audit ACE.
-    param($BaseKey, [string]$SubPath, $Rights, $Inh, [string]$Sid, $AuditFlags, [string]$Label, [string]$Note)
+    # -NoProvision skips an absent key instead: for some keys the empty key itself changes Windows
+    # behavior (for example Control\MiniNt or Windows Error Reporting\LocalDumps).
+    # -Propagation NoPropagateInherit limits an inheritable ACE to the key's immediate subkeys.
+    param($BaseKey, [string]$SubPath, $Rights, $Inh, [string]$Sid, $AuditFlags, [string]$Label, [string]$Note,
+          [switch]$NoProvision, [System.Security.AccessControl.PropagationFlags]$Propagation = 'None')
     $rk = $null
     try {
         # OpenSubKey has the RegistryRights overload (CreateSubKey does not); provision absent keys first.
         $rights2 = [System.Security.AccessControl.RegistryRights]"ReadPermissions,ChangePermissions"
-        $rk = $BaseKey.OpenSubKey($SubPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights2)
+        try { $rk = $BaseKey.OpenSubKey($SubPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights2) }
+        catch [System.Security.SecurityException] {
+            # Keys owned by TrustedInstaller or SYSTEM deny Administrators WRITE_DAC. Writing the SACL
+            # only needs SeSecurityPrivilege, so open them with ReadPermissions instead.
+            # (.NET only lets SetAccessControl run on a key opened as ReadWriteSubTree.)
+            $rights2 = [System.Security.AccessControl.RegistryRights]"ReadPermissions"
+            $rk = $BaseKey.OpenSubKey($SubPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights2)
+        }
+        if (-not $rk -and $NoProvision) {
+            Write-Host "[SKIPPED] $Label : not present on this host (not created)" -ForegroundColor DarkYellow; return
+        }
         if (-not $rk) {
             $created = $BaseKey.CreateSubKey($SubPath)   # provision absent ASEP so a later write inherits the SACL
             if ($created) { $created.Close() }
@@ -1631,16 +1645,16 @@ function Set-RegistryAuditSacl {
         if (-not $rk) { Write-Host "[ERROR] $Label : cannot open/create key" -ForegroundColor Red; return }
         $sec = $rk.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Audit)
         $existing = $sec.GetAuditRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
-            $_.IdentityReference.Value -eq $Sid -and (([int]$_.RegistryRights -band [int]$Rights) -eq [int]$Rights) -and ($_.InheritanceFlags -eq $Inh) -and (($_.AuditFlags -band $AuditFlags) -eq $AuditFlags) }
+            $_.IdentityReference.Value -eq $Sid -and (([int]$_.RegistryRights -band [int]$Rights) -eq [int]$Rights) -and ($_.InheritanceFlags -eq $Inh) -and ($_.PropagationFlags -eq $Propagation) -and (($_.AuditFlags -band $AuditFlags) -eq $AuditFlags) }
         if ($existing) { Write-Host "[SKIPPED] $Label : SACL already present ($Note)" -ForegroundColor Yellow; return }
-        $rule = New-Object System.Security.AccessControl.RegistryAuditRule((New-Object System.Security.Principal.SecurityIdentifier($Sid)), $Rights, $Inh, "None", $AuditFlags)
+        $rule = New-Object System.Security.AccessControl.RegistryAuditRule((New-Object System.Security.Principal.SecurityIdentifier($Sid)), $Rights, $Inh, $Propagation, $AuditFlags)
         $sec.AddAuditRule($rule)
         $rk.SetAccessControl($sec)
         Write-Host "[OK] $Label  ($Note)" -ForegroundColor Green
     }
     catch {
-        if ("$_" -match 'access is not allowed|Requested registry access') {
-            Write-Host "[SKIPPED] $Label : access denied (tamper-protected key, e.g. Defender Exclusions)" -ForegroundColor DarkYellow
+        if ("$_" -match 'access is not allowed|Requested registry access|unauthorized operation') {
+            Write-Host "[SKIPPED] $Label : access denied (protected key, e.g. Defender Tamper Protection)" -ForegroundColor DarkYellow
         } else { Write-Host "[ERROR] $Label : $_" -ForegroundColor Red }
     }
     finally { if ($rk) { $rk.Close() } }
@@ -1668,7 +1682,7 @@ function Set-AuditSacl {
         Write-Host "[WARN] Backup/Restore privilege not fully enabled; offline per-user hives (reg load) may be skipped." -ForegroundColor DarkYellow
     }
     $targets = Get-Content -Path $script:SaclTargetsPath -Raw | ConvertFrom-Json
-    $regN = @($targets.registry).Count; $fileN = @($targets.files).Count
+    $regN = @($targets.registry).Count + @($targets.registry_existing).Count; $fileN = @($targets.files).Count
 
     if (-not $Auto) {
         $resp = Read-Host "This enables File System/Registry/Handle auditing and sets targeted SACLs on $regN registry keys, $fileN files, plus per-user objects across all profiles (and Default). Proceed? (Y/n)"
@@ -1702,6 +1716,16 @@ function Set-AuditSacl {
         $sub = $t.path -replace '^HKLM:\\', ''
         Set-RegistryAuditSacl -BaseKey ([Microsoft.Win32.Registry]::LocalMachine) -SubPath $sub -Rights $rights -Inh $inh -Sid $everyone.Value -AuditFlags $auditFlags -Label $t.path -Note $t.note
     }
+    # Keys that are only audited where they already exist. Older WELA versions don't read this
+    # section, so a downloaded config can never make them create these keys.
+    foreach ($t in $targets.registry_existing) {
+        if ($t.path -match 'Wow6432Node' -and -not [System.Environment]::Is64BitOperatingSystem) { continue }
+        $rights = [System.Security.AccessControl.RegistryRights]($t.rights -join ",")
+        $inh = if ($t.inherit) { [System.Security.AccessControl.InheritanceFlags]"ContainerInherit" } else { [System.Security.AccessControl.InheritanceFlags]"None" }
+        $prop = if ($t.propagation) { [System.Security.AccessControl.PropagationFlags]$t.propagation } else { [System.Security.AccessControl.PropagationFlags]"None" }
+        $sub = $t.path -replace '^HKLM:\\', ''
+        Set-RegistryAuditSacl -BaseKey ([Microsoft.Win32.Registry]::LocalMachine) -SubPath $sub -Rights $rights -Inh $inh -Propagation $prop -NoProvision -Sid $everyone.Value -AuditFlags $auditFlags -Label $t.path -Note $t.note
+    }
     Write-Host ""
 
     # 3) Machine file / directory SACLs (absent sensitive files are skipped, never created)
@@ -1723,7 +1747,7 @@ function Set-AuditSacl {
     Write-Host ""
 
     # 4) Per-user objects across every profile (+ Default template, so future users inherit the SACL)
-    $hasUser = (@($targets.user_files).Count -gt 0) -or (@($targets.user_registry).Count -gt 0)
+    $hasUser = (@($targets.user_files).Count -gt 0) -or (@($targets.user_registry).Count -gt 0) -or (@($targets.user_registry_existing).Count -gt 0)
     if ($hasUser) {
         Write-Host "Enumerating user profiles for per-user SACLs..."
         $profiles = Get-WelaUserProfiles
@@ -1748,7 +1772,7 @@ function Set-AuditSacl {
             }
         }
 
-        if (@($targets.user_registry).Count -gt 0) {
+        if ((@($targets.user_registry).Count + @($targets.user_registry_existing).Count) -gt 0) {
             foreach ($prof in $profiles) {
                 $loadedHere = $false; $mount = $null
                 if ($prof.Loaded) {
@@ -1767,6 +1791,11 @@ function Set-AuditSacl {
                         $rights = [System.Security.AccessControl.RegistryRights]($t.rights -join ",")
                         $inh = if ($t.inherit) { [System.Security.AccessControl.InheritanceFlags]"ContainerInherit" } else { [System.Security.AccessControl.InheritanceFlags]"None" }
                         Set-RegistryAuditSacl -BaseKey ([Microsoft.Win32.Registry]::Users) -SubPath "$userRoot\$($t.key)" -Rights $rights -Inh $inh -Sid $everyone.Value -AuditFlags $auditFlags -Label "HKU\$userRoot\$($t.key)" -Note "$($t.note) [$($prof.Sid)]"
+                    }
+                    foreach ($t in $targets.user_registry_existing) {
+                        $rights = [System.Security.AccessControl.RegistryRights]($t.rights -join ",")
+                        $inh = if ($t.inherit) { [System.Security.AccessControl.InheritanceFlags]"ContainerInherit" } else { [System.Security.AccessControl.InheritanceFlags]"None" }
+                        Set-RegistryAuditSacl -BaseKey ([Microsoft.Win32.Registry]::Users) -SubPath "$userRoot\$($t.key)" -Rights $rights -Inh $inh -NoProvision -Sid $everyone.Value -AuditFlags $auditFlags -Label "HKU\$userRoot\$($t.key)" -Note "$($t.note) [$($prof.Sid)]"
                     }
                 }
                 finally {
@@ -3114,8 +3143,10 @@ switch ($Cmd.ToLower()) {
             Write-Host ""
             Write-Host "Targets are defined in config/audit_sacl_targets.json (edit to customize; 'update-rules' refreshes it)."
             Write-Host "Per-user HKCU keys and profile AppData ARE covered: applied across every user profile and the"
-            Write-Host "Default profile (so future users inherit). Absent registry ASEP keys are provisioned; absent files"
-            Write-Host "are skipped. Not covered: folder-redirected AppData on network shares, and mandatory profiles."
+            Write-Host "Default profile (so future users inherit). Absent registry ASEP keys are provisioned; keys in the"
+            Write-Host "*_existing sections are only audited where they exist, because creating them would change Windows"
+            Write-Host "behavior. Absent files are skipped. Not covered: folder-redirected AppData on network shares,"
+            Write-Host "mandatory profiles, and per-user classes (UsrClass.dat, so per-user COM and shell-open hijacks)."
             Write-Host ""
             return
         }

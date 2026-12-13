@@ -8,6 +8,7 @@
 **改善:**
 
 - IISサーバーでNemesIIS (CVE-2026-142748)とIIS2Bleed (CVE-2026-145705)の検知に必要なログ設定を確認し、`-IisAuditAction Configure`で設定する`iis-auditing`コマンドを追加した。HayabusaのSecurity 4663ルール向けにファイルシステムとレジストリの成功監査、およびASP.NETの`AutoGenKeys`キーとWinSxSの`aspnet_webadmin`の`default.aspx`ファイルへの対象を絞った監査SACLを設定し、Kumadeの`sigma-scan`ルールが読むIIS W3Cログのフィールドとリクエストの記録を設定する。不足している設定だけを追加し、HTTPログの役割サービスがない場合とセントラルバイナリログの場合は変更せずに報告する。設定変更前にローカルバックアップを作成して検証する。`-IisAuditAction ListBackups`でIDを確認し、`-IisAuditAction Restore -IisAuditBackup <ID>`で対象の設定を復元できる。 (#513) (@YamatoSecurity)
+- `configure-sacl`の対象を、現在のSigmaとHayabusaのルールが読むレジストリキーに合わせて更新した。認証情報の窃取(WDigest、LSA、SAM、SysKey)、防御回避(ポリシー、イベントログのチャネル、ETWのAutoLogger、コードの整合性)、永続化(シェル拡張、印刷モニター、Officeアドイン、COMサーバー)に関するキーを215個追加し、ScreenConnectの拡張機能フォルダーも追加した。キーが存在するだけでWindowsの動作が変わるものがあるため、新しいキーのほとんどは既存の場合だけ監査する(新しい`registry_existing`と`user_registry_existing`セクション)。たとえば空の`Control\MiniNt`キーがあるとイベントログの記録が止まる。また、SACLの書き込みにはキーのアクセス許可を変更する権限が不要なため、`KnownDLLs`やシステムのCOMサーバーなど、TrustedInstallerが所有するキーにも監査エントリを設定するようにした。 (#516) (@YamatoSecurity)
 - ベースライン定義を`WELA.ps1`から`config/baselines.json`に外部化し、ベースラインの追加・変更をJSONの編集のみで行えるようにした。 (#358) (@fukusuket)
 - `Microsoft-Windows-DFSN-Server/Admin`チャネルを`audit-settings`と`audit-filesize`の確認対象に追加した。 (#358) (@fukusuket)
 - MITRE ATT&CK Navigatorのヒートマップを ATT&CK v19 に対応させ、ATT&CK側でrevokedとなった技術IDを置換先に書き換えるようにした(例: v19で`T1685`に統合された`T1562`と`T1562.001`)。Navigatorはrevokedのエントリを黙って破棄するため、従来はその分のカバレッジがヒートマップから欠落していた。 (@fukusuket)
