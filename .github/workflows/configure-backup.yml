@@ -1,0 +1,32 @@
+name: Baseline backup and restore
+on:
+  pull_request:
+    paths:
+      - 'WELA.ps1'
+      - 'tests/ConfigureBackup*'
+      - '.github/workflows/configure-backup.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  configure:
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            engine: powershell
+          - os: windows-2025
+            engine: pwsh
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Baseline plans and CLI validation
+        shell: ${{ matrix.engine }}
+        run: |
+          ./tests/ConfigureBackup.Tests.ps1
+          ./tests/ConfigureBackup.Cli.Tests.ps1
+      - name: Back up and restore between Windows PowerShell 5.1 and PowerShell 7
+        shell: ${{ matrix.engine }}
+        run: ./tests/ConfigureBackup.Windows.Tests.ps1 -AllowDisposableAuditWrite

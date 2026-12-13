@@ -9,7 +9,7 @@ $tokens = $null; $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($wela, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
 foreach ($assignment in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and $node.Left.VariablePath.UserPath -like 'WelaIis*' }, $false)) { . ([scriptblock]::Create($assignment.Extent.Text)) }
-foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($node.Name -like '*WelaIis*' -or $node.Name -in 'Enable-WelaPrivilege','Get-WelaBackupDirectory') }, $false)) { . ([scriptblock]::Create($definition.Extent.Text)) }
+foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($node.Name -like '*WelaIis*' -or $node.Name -like '*WelaProtectedBackupFile' -or $node.Name -in 'Enable-WelaPrivilege','Get-WelaBackupDirectory') }, $false)) { . ([scriptblock]::Create($definition.Extent.Text)) }
 
 $engine = (Get-Process -Id $PID).Path; $count = 0; $failure = $null; $cleanupErrors = @()
 $root = Join-Path $env:RUNNER_TEMP ('wela-iis-auditing-' + [guid]::NewGuid().ToString('N')); $null = New-Item -ItemType Directory $root

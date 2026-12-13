@@ -1,0 +1,123 @@
+# End-to-end test on disposable runners only. Both engines use the same
+# machine-protected store. No registry contents or backups are uploaded.
+param([switch]$AllowDisposableAuditWrite)
+$ErrorActionPreference = 'Stop'
+if (-not $AllowDisposableAuditWrite -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'Explicit opt-in on a disposable GitHub-hosted Windows runner is required.'
+}
+$wela = Join-Path $PSScriptRoot '../WELA.ps1'
+. $wela help 6>$null
+$current = (Get-Process -Id $PID).Path
+$other = if ($PSVersionTable.PSEdition -eq 'Desktop') { (Get-Command pwsh.exe).Source } else { (Get-Command powershell.exe).Source }
+$script:count = 0
+function Assert($Value,$Message) {
+    if (-not $Value) { throw "FAILED: $Message" }
+    $script:count++
+}
+function Run-Config($Engine,[string[]]$Options,[int]$Expected=0) {
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $result = & $Engine -NoProfile -NonInteractive -File $wela configure @Options 2>&1 | Out-String
+    if ($LASTEXITCODE -ne $Expected) { throw "Unexpected exit $LASTEXITCODE for $Options. $result" }
+    return $result
+}
+function Backup-ID($Text) {
+    if ($Text -notmatch 'Verified backup: (WELA-CONFIG-\d{8}-\d{6}-[a-f0-9]{12})') { throw "Missing backup ID. $Text" }
+    return $Matches[1]
+}
+function Capture-Settings {
+    $settings=@{}
+    foreach ($t in (Get-WelaBaselineTargets $WelaConfigControls)) {
+        $v = Get-WelaBaselineValue $t
+        if ($null -ne $v) { $settings[$t.Key] = $v }
+    }
+    return $settings
+}
+function Assert-Same($Prior) {
+    $observed = Capture-Settings
+    Assert ($Prior.Count -eq $observed.Count) 'Same set of applicable controls.'
+    foreach ($name in $Prior.Keys) { Assert ($observed[$name] -ceq $Prior[$name]) "State mismatch for $name." }
+}
+function Get-FixtureKey {
+    [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames')
+}
+
+$original = Capture-Settings
+$first = Backup-ID (Run-Config $current @('-Action','Backup'))
+Assert-Same $original
+Assert ($original.Count -ge 65) "Unexpected number of installed settings: $($original.Count)."
+$store = Get-WelaBackupDirectory -Baseline
+Assert ($store -ne (Get-WelaBackupDirectory -Sacl -Create)) 'Separate backup storage.'
+$captured = Read-WelaProtectedBackupFile $first before -Baseline
+Assert ($captured.Kind -eq 'Snapshot' -and $captured.Items.Count -eq $original.Count) 'Manual snapshot includes all supported settings.'
+foreach ($row in $captured.Items) { Assert ($row.Before -ceq $original[$row.Key]) "Backup data mismatch for $($row.Key)." }
+Assert ((Run-Config $other @('-Action','ListBackups')).Contains("$first (Snapshot")) 'Other engine lists the protected snapshot.'
+$collision = $false
+try { Write-WelaProtectedBackupFile $first before @{} -Baseline } catch { $collision = $true }
+Assert ($collision -and (Read-WelaProtectedBackupFile $first before -Baseline).Id -eq $first) 'Backups are immutable.'
+
+# Only the literal '*' value may change. A second value must survive even
+# when the wildcard was absent at the time of the backup.
+$reg = Get-FixtureKey
+try {
+    $reg.SetValue('WelaSibling','unchanged','String')
+    $reg.DeleteValue('*',$false)
+} finally { $reg.Dispose() }
+$prior = Capture-Settings
+$manual = Backup-ID (Run-Config $other @('-Action','Backup','-Control','Registry'))
+$reg = Get-FixtureKey
+try { $reg.SetValue('*','%SystemRoot%\WELA:Check','ExpandString') } finally { $reg.Dispose() }
+$before = Capture-Settings
+$run = Run-Config $current @('-Baseline','YamatoSecurity','-Auto')
+$automatic = Backup-ID $run
+Assert ($run -match 'Configure completed') 'All writes verified.'
+$after = Capture-Settings
+Assert ($after['Value|SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames|*'] -ceq 'String:*') 'Literal module wildcard was configured.'
+Assert ((Run-Config $other @('-Auto')) -match 'No changes selected or needed') 'Second configuration is idempotent across engines.'
+$automaticPlan = Read-WelaProtectedBackupFile $automatic before -Baseline
+$receipt = Read-WelaProtectedBackupFile $automatic after -Baseline
+Assert ($automaticPlan.Kind -eq 'Configure' -and $automaticPlan.Items.Count -eq $receipt.Started.Count) 'Complete receipt for the automatic backup.'
+foreach ($row in $automaticPlan.Items) {
+    Assert ($before[$row.Key] -ceq $row.Before -and $after[$row.Key] -ceq $row.After) "Recorded change for $($row.Key)."
+}
+$restore = @('-Action','Restore','-Backup',$automatic,'-Auto')
+$path = Join-Path $store "$automatic.before"
+$bytes = [IO.File]::ReadAllBytes($path)
+try {
+    $damaged = $bytes.Clone()
+    $damaged[[int]($damaged.Length/2)] = $damaged[[int]($damaged.Length/2)] -bxor 1
+    [IO.File]::WriteAllBytes($path,$damaged)
+    $bad = Run-Config $other $restore 1
+    Assert ($bad -notmatch 'Verified backup:') 'A corrupt backup cannot begin a restore.'
+    Assert-Same $after
+} finally { [IO.File]::WriteAllBytes($path,$bytes) }
+$reg = Get-FixtureKey
+try { $reg.SetValue('*','Later edit','String') } finally { $reg.Dispose() }
+$edited = Capture-Settings
+Assert ((Run-Config $other $restore 1) -match 'later change') 'A later administrator edit blocks the entire automatic restore.'
+Assert-Same $edited
+$reg = Get-FixtureKey
+try { $reg.SetValue('*','*','String') } finally { $reg.Dispose() }
+$partial = Run-Config $other ($restore + @('-Control','Registry'))
+$undo = Backup-ID $partial
+Assert ($partial -match 'Restore completed') 'Scoped restore from the other engine.'
+$subset = Capture-Settings
+foreach ($row in $automaticPlan.Items) {
+    $expected = if ($row.Group -eq 'Registry') { $before[$row.Key] } else { $after[$row.Key] }
+    Assert ($subset[$row.Key] -ceq $expected) "Selective restore for $($row.Key)."
+}
+$null = Run-Config $current @('-Action','Restore','-Backup',$undo,'-Auto')
+Assert-Same $after
+$null = Run-Config $other $restore
+Assert-Same $before
+Assert ((Run-Config $current $restore) -match 'Nothing to restore') 'Repeated restore is a no-op.'
+$null = Run-Config $current @('-Action','Restore','-Backup',$manual,'-Auto')
+Assert-Same $prior
+$reg = Get-FixtureKey
+try {
+    Assert ($reg.GetValueNames() -notcontains '*' -and $reg.GetValue('WelaSibling') -eq 'unchanged') 'Absent value and neighboring module preserved.'
+    $reg.DeleteValue('WelaSibling')
+} finally { $reg.Dispose() }
+$null = Run-Config $other @('-Action','Restore','-Backup',$first,'-Auto')
+Assert-Same $original
+Write-Host "PASS: $script:count native configure backup assertions. $($original.Count) settings checked, $($receipt.Started.Count) changed."

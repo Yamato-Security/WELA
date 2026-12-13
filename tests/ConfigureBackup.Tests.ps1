@@ -1,0 +1,181 @@
+# Load only the public help. All Windows resources and backup I/O below are mocked.
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../WELA.ps1') help 6>$null
+$script:count = 0
+function Assert($Value, [string]$Message) {
+    if (-not $Value) { throw "FAILED: $Message" }
+    $script:count++
+}
+function Refused([scriptblock]$Run, [string]$Pattern) {
+    try { & $Run 6>$null } catch {
+        if ($_.Exception.Message -notmatch $Pattern) { throw "Expected $Pattern, got $_" }
+        $script:count++
+        return
+    }
+    throw "Expected refusal: $Pattern"
+}
+
+& {
+    $roles = @{ DC=$false; CA=$null }
+    function Get-WelaDomainNtlmState { @{ Applicable=$roles.DC; Readable=$true } }
+    function Test-Path { $roles.DC }
+    function Get-WelaBaselineCA { $roles.CA }
+    $member = @(Get-WelaBaselineTargets $WelaConfigControls 6>$null)
+    Assert ($member.Count -eq 71) '25 log sizes, three enabled flags, nine registry settings and 34 audit subcategories.'
+    Assert (@($member | Where-Object Name -eq '*').Count -eq 2) 'Both registry views include literal module-name wildcards.'
+    Assert (-not ($member.Name -contains 'AuditNTLMInDomain' -or $member.Name -contains '15 Field Engineering')) 'No domain settings on a member.'
+    $roles.DC = $true
+    $roles.CA = 'SYSTEM\CurrentControlSet\Services\CertSvc\Configuration\Test'
+    $all = @(Get-WelaBaselineTargets $WelaConfigControls 6>$null)
+    Assert ($all.Count -eq 74 -and ($all.Key | Sort-Object -Unique).Count -eq 74) 'CA and domain targets have unique IDs.'
+    Assert ($all.Name -contains 'AuditNTLMInDomain' -and $all.Name -contains '15 Field Engineering' -and $all.Name -contains 'AuditFilter') 'Role-specific policy, LDAP and AD CS included.'
+    foreach ($t in $all) { Assert-WelaBaselineValue $t $t.Desired }
+    $sizes = @($all | Where-Object Kind -eq Size)
+    Assert (@($sizes | Where-Object Desired -eq '1073741824').Count -eq 3) 'The three large log sizes did not change.'
+    Assert (@($sizes | Where-Object Desired -eq '134217728').Count -eq 22) 'All other log sizes preserved.'
+    Refused { Assert-WelaBaselineValue $sizes[0] '1048577' } 'Invalid Size'
+    Refused { Assert-WelaBaselineValue $sizes[0] '1' } 'Invalid Size'
+    $t = $all | Where-Object Name -eq 'AuditFilter'
+    Refused { Assert-WelaBaselineValue $t 'Other:5' } 'Invalid Value'
+    Refused { Assert-WelaBaselineValue $t 'DWord:1/anything' } 'Invalid Value'
+    foreach ($s in 'Absent','DWord:-1','QWord:4294967296','String:','String:*','ExpandString:%PROGRAMDATA%:x') {
+        Assert-WelaBaselineValue $t $s
+    }
+    # Check native arguments without starting the utilities.
+    $calls = [Collections.Generic.List[string]]::new()
+    function Invoke-WelaBaselineTool($Name,$Arguments) { $calls.Add("$Name $($Arguments -join ' ')") }
+    $audit = @(Get-WelaBaselineAuditTargets)[0]
+    foreach ($mask in 0,1,2,3) { Set-WelaBaselineValue $audit "$mask" }
+    Assert ($calls[0] -match '/success:disable /failure:disable$') 'Policy with neither bit.'
+    Assert ($calls[1] -match '/success:enable /failure:disable$') 'Success bit only.'
+    Assert ($calls[2] -match '/success:disable /failure:enable$') 'Failure bit only.'
+    Assert ($calls[3] -match '/success:enable /failure:enable$') 'Both bits.'
+    Refused { Set-WelaBaselineValue $audit '4' } 'Invalid Policy'
+    $enabled = @($all | Where-Object Kind -eq Enabled)[0]
+    Set-WelaBaselineValue $enabled 'False'
+    Set-WelaBaselineValue $sizes[0] '1048576'
+    Assert ($calls[4] -eq "wevtutil.exe sl $($enabled.Name) /e:false" -and $calls[5] -eq 'wevtutil.exe sl Security /ms:1048576') 'Use exact log settings.'
+    Refused { Set-WelaBaselineValue $enabled 'default' } 'Invalid Enabled'
+    Assert ($calls.Count -eq 6) 'No native calls with invalid inputs.'
+}
+
+& {
+    # An ordinary child process is portable and cannot access audit settings.
+    $engine = (Get-Process -Id $PID).Path
+    function Get-Command { $engine }
+    $PSNativeCommandUseErrorActionPreference = $true
+    Invoke-WelaBaselineTool wevtutil.exe @('-NoProfile','-NonInteractive','-Command','exit 0')
+    Refused { Invoke-WelaBaselineTool auditpol.exe @('-NoProfile','-NonInteractive','-Command','[Console]::Error.WriteLine("fixture error"); exit 9') } 'exit 9.*fixture error'
+    Assert ($ErrorActionPreference -eq 'Stop' -and $PSNativeCommandUseErrorActionPreference) 'Native stderr does not change caller preferences.'
+    $global:LASTEXITCODE = 0
+}
+
+& {
+    $disk = @{}
+    $state = @{ Settings=@{}; Saves=0; Writes=@(); Reply=''; FailSave=''; FailWrite=''; Silent=''; Crash=$false }
+    $size = @(Get-WelaBaselineLogTargets)[0]
+    $flag = @(Get-WelaBaselineLogTargets | Where-Object Kind -eq Enabled)[0]
+    $reg = New-WelaBaselineRegistryTarget 'SOFTWARE\WelaTest' '*' 'String:*'
+    $audit = @(Get-WelaBaselineAuditTargets)[0]
+    $ca = New-WelaBaselineRegistryTarget 'SYSTEM\WelaTest\CA' AuditFilter 'DWord:127' ADCS
+    $targets = @($size, $flag, $reg, $audit, $ca)
+    function Get-WelaBaselineTargets($Control) { $targets | Where-Object { $Control -contains $_.Group } }
+    function Get-WelaBaselineValue($Target) { $state.Settings[$Target.Key] }
+    function Set-WelaBaselineValue($Target,$Value) {
+        if (-not $disk.ContainsKey("$($state.Last).before")) { throw 'Missing original' }
+        $state.Writes += $Target.Key
+        if ($state.FailWrite -eq $Target.Key) { throw 'Native write failed' }
+        if ($state.Silent -ne $Target.Key) { $state.Settings[$Target.Key] = $Value }
+    }
+    function Write-WelaProtectedBackupFile($Id,$Stage,$Data,[switch]$Baseline) {
+        if (-not $Baseline -or $disk.ContainsKey("$Id.$Stage")) { throw 'Wrong backup location or duplicate' }
+        if ($state.FailSave -eq $Stage) { throw 'Disk full' }
+        $disk["$Id.$Stage"] = ConvertTo-Json -InputObject $Data -Depth 8 -Compress
+        if ($Stage -eq 'before') { $state.Saves++; $state.Last = $Id }
+    }
+    function Read-WelaProtectedBackupFile($Id,$Stage,[switch]$Baseline) {
+        if (-not $Baseline) { throw 'Wrong backup namespace' }
+        if ($disk.ContainsKey("$Id.$Stage")) { ConvertFrom-Json -InputObject $disk["$Id.$Stage"] }
+    }
+    function Read-Host {
+        if ($state.Mutate) { $state.Settings[$audit.Key] = '0' }
+        $state.Reply
+    }
+    function Reset-HostFixture {
+        $state.Settings = @{ $size.Key='2097152'; $flag.Key='False'; $reg.Key='Absent'; $audit.Key='2'; $ca.Key='DWord:0' }
+        $state.Writes=@(); $state.Saves=0; $state.FailSave=''; $state.FailWrite=''; $state.Silent=''; $state.Mutate=$false; $state.Reply=''
+    }
+    Reset-HostFixture
+    ConfigureAuditSettings -Action Backup 6>$null
+    $snapshot = $state.Last
+    Assert ($snapshot -cmatch $WelaConfigBackupPattern -and $snapshot -cnotmatch $WelaSaclBackupPattern -and $snapshot -cnotmatch $WelaIisBackupPattern) 'Unique namespace.'
+    Assert (-not $state.Writes.Count -and $state.Saves -eq 1 -and $disk.Count -eq 1) 'Backup only saves a snapshot.'
+    $state.Reply='n'
+    ConfigureAuditSettings 6>$null
+    Assert (-not $state.Writes.Count -and $state.Saves -eq 1) 'All changes declined create no automatic backup.'
+    $state.Reply=''
+    ConfigureAuditSettings -Auto 6>$null
+    $first = $state.Last
+    Assert ($state.Writes.Count -eq 5 -and $state.Saves -eq 2) 'Automatic backup before all writes.'
+    ConfigureAuditSettings -Auto 6>$null
+    Assert ($state.Writes.Count -eq 5 -and $state.Saves -eq 2) 'Repeat is idempotent.'
+    ConfigureAuditSettings Restore $first 6>$null
+    Assert ($state.Writes.Count -eq 5 -and $state.Saves -eq 2) 'Enter cancels restore.'
+    $state.Writes=@()
+    $state.Settings[$audit.Key]='1'
+    Refused { ConfigureAuditSettings Restore $first -Auto } 'later change'
+    Assert (-not $state.Writes.Count -and $state.Saves -eq 2) 'A conflict blocks all selected writes.'
+    ConfigureAuditSettings Restore $first -Control Registry,EventLogs -Auto 6>$null
+    Assert ($state.Settings[$audit.Key] -eq '1' -and $state.Settings[$reg.Key] -eq 'Absent') 'Partial rollback skips unrelated controls.'
+    Assert (($state.Writes -join ',') -eq (@($reg.Key,$flag.Key,$size.Key) -join ',')) 'Reversed order disables the log before shrinking it.'
+    $reverse = $state.Last
+    ConfigureAuditSettings Restore $reverse -Auto 6>$null
+    Assert ($state.Settings[$reg.Key] -ceq 'String:*' -and $state.Settings[$flag.Key] -ceq 'True') 'A restore can itself be undone.'
+    ConfigureAuditSettings Restore $snapshot -Auto 6>$null
+    Assert ($state.Settings[$audit.Key] -eq '2' -and $state.Settings[$ca.Key] -ceq 'DWord:0') 'A manual snapshot intentionally restores later edits.'
+    $saves = $state.Saves
+    ConfigureAuditSettings Restore $snapshot -Auto 6>$null
+    Assert ($state.Saves -eq $saves) 'Repeating a restore creates no backup.'
+    Reset-HostFixture
+    $state.Settings[$size.Key]='2147483648'
+    $state.Settings[$flag.Key]=$null
+    ConfigureAuditSettings -Control EventLogs -Auto 6>$null
+    Assert (-not $state.Writes.Count -and -not $state.Saves) 'Larger logs and absent channels are untouched.'
+    Reset-HostFixture
+    $state.FailSave='before'
+    Refused { ConfigureAuditSettings -Auto } 'Disk full'
+    Assert (-not $state.Writes.Count) 'Failure writing the verified backup stops all writes.'
+    Reset-HostFixture
+    $state.FailWrite=$reg.Key
+    Refused { ConfigureAuditSettings -Auto } 'Native write failed'
+    $partial = $state.Last
+    Assert ($state.Writes.Count -eq 3) 'A failed write stops later changes.'
+    $state.FailWrite=''
+    $state.Settings[$audit.Key]='3'
+    ConfigureAuditSettings Restore $partial -Auto 6>$null
+    Assert ($state.Settings[$audit.Key] -eq '3' -and $state.Settings[$flag.Key] -eq 'False') 'Unattempted changes are excluded even when another writer set the same value.'
+    Reset-HostFixture
+    $state.Silent=$flag.Key
+    Refused { ConfigureAuditSettings -Auto } 'Unexpected After state'
+    Assert ($state.Writes.Count -eq 2) 'Read-back catches a silently ignored write.'
+    Reset-HostFixture
+    $state.FailSave='after'
+    Refused { ConfigureAuditSettings -Auto } 'Disk full'
+    $interrupted = $state.Last
+    $state.FailSave=''
+    Refused { ConfigureAuditSettings Restore $interrupted -Auto } 'interactive'
+    $state.Reply='y'
+    $state.Mutate=$true
+    $state.Writes=@()
+    Refused { ConfigureAuditSettings Restore $interrupted } 'Unexpected Before state'
+    Assert (-not $state.Writes.Count) 'Changes during confirmation are caught before writes.'
+    $state.Mutate=$false
+    $state.Settings[$audit.Key]='3'
+    ConfigureAuditSettings Restore $interrupted 6>$null
+    Assert ($state.Writes.Count -eq 5) 'Interactive recovery is available after interruption.'
+    Reset-HostFixture
+    $disk["$snapshot.before"] = $disk["$snapshot.before"].Replace('SOFTWARE\\WelaTest','SOFTWARE\\Other')
+    Refused { ConfigureAuditSettings Restore $snapshot -Auto } 'Cannot match'
+    Assert (-not $state.Writes.Count) 'Stored paths do not authorize elevated writes.'
+}
+Write-Host "PASS: $script:count baseline backup assertions."

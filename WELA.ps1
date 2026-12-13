@@ -1353,7 +1353,7 @@ function Set-WelaDomainNtlmAudit {
     if (-not $state.Readable) {
         throw 'Domain NTLM policy was not changed because its current state could not be read.'
     }
-    if ($state.Value -eq 7) {
+    if ($state.Value -is [int] -and $state.Value -eq 7) {
         Write-Host '[SKIPPED] Domain NTLM auditing is already Enable all (7).' -ForegroundColor Yellow
         return
     }
@@ -1368,7 +1368,7 @@ function Set-WelaDomainNtlmAudit {
     }
     try {
         if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) {
-            New-Item -Path $path -Force -ErrorAction Stop | Out-Null
+            New-Item -Path $path -ErrorAction Stop | Out-Null
         }
         Set-ItemProperty -LiteralPath $path -Name AuditNTLMInDomain -Value 7 -Type DWord -ErrorAction Stop
         $after = Get-WelaDomainNtlmState
@@ -1383,122 +1383,17 @@ function Set-WelaDomainNtlmAudit {
 }
 
 
-function Set-RegistryConfig {
-    # レジストリを変更するため -WhatIf / -Confirm に対応する
-    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
-    param (
-        [Parameter(Mandatory = $true)]
-        [array]$RegPaths,
+# Keep the list of writable settings in the script. A backup supplies values,
+# never a path, service name, executable or argument list for an elevated write.
+$WelaConfigBackupPattern = '\AWELA-CONFIG-[0-9]{8}-[0-9]{6}-[a-f0-9]{12}\z'
+$WelaConfigControls = @('EventLogs','Registry','AuditPolicy','ADCS')
 
-        [Parameter(Mandatory = $false)]
-        [switch]$Auto
-    )
-
-    foreach ($reg in $RegPaths) {
-        try {
-            $currentValue = "Not Set"
-            $pathExists = Test-Path $reg.Path
-            if ($pathExists) {
-                $prop = Get-ItemProperty -Path $reg.Path -Name $reg.Name -ErrorAction SilentlyContinue
-                if ($prop) {
-                    $currentValue = $prop.$($reg.Name)
-                }
-            }
-            Write-Host "Registry: $($reg.Path) Value: $($reg.Name)"
-            if ($currentValue -eq $reg.Value) {
-                Write-Host "[SKIPPED] $($reg.Name) : Already set to $($reg.Value)." -ForegroundColor Yellow
-                Write-Host ""
-                continue
-            }
-            if ($Auto) {
-                $response = "Y"
-            } else {
-                $response = Read-Host "Your current setting is $currentValue. Do you want to change it to $( $reg.Value )? (Y/n)"
-            }
-            if ($response -eq "" -or $response -eq "Y" -or $response -eq "y") {
-                if ($PSCmdlet.ShouldProcess("$($reg.Path)\$($reg.Name)", "Set to $($reg.Value)")) {
-                    if (-not $pathExists) {
-                        New-Item -Path $reg.Path -Force | Out-Null
-                    }
-                    Set-ItemProperty -Path $reg.Path -Name $reg.Name -Value $reg.Value -Type DWord
-                    Write-Host "[OK] Set $($reg.Name)" -ForegroundColor Green
-                }
-            } else {
-                Write-Host "[SKIPPED] $($reg.Name)" -ForegroundColor Yellow
-            }
-        }
-        catch {
-            Write-Host "[ERROR] Failed to set registry: $_" -ForegroundColor Red
-        }
-        Write-Host ""
-    }
-}
-
-
-function ConfigureAuditSettings {
-    param (
-        [switch] $Auto,
-        [switch] $Debug
-    )
-
-    if (-not (TestWindows)) {
-        Write-Host "[ERROR] 'configure' changes Windows settings and can only run on Windows." -ForegroundColor Red
-        return
-    }
-
-    # 管理者権限の確認
-    if (-not (TestAdministrator)) {
-        Write-Error "This script requires Administrator privileges"
-        exit 1
-    }
-
-    if (-not (CollectAuditpol -UseCached:$Debug)) {
-        return
-    }
-
-    # ログサイズ定数
-    $oneGB = 1073741824
-    $oneTwentyEightMB = 134217728
-
-    # セキュリティおよびPowerShellログを1GBに設定
-    Write-Host "Configuring Event Logs..."
-    Write-Host ""
+function Get-WelaBaselineLogTargets {
     $largeLogs = @(
         "Security",
         "Microsoft-Windows-PowerShell/Operational",
         "Windows PowerShell"
     )
-
-    foreach ($log in $largeLogs) {
-        try {
-            $logInfo = Get-WinEvent -ListLog $log -ErrorAction Stop
-            $currentSize = [math]::Floor($logInfo.MaximumSizeInBytes / 1MB)
-            $newSize = 1024
-            Write-Host "Log: $log"
-            if ($currentSize -ge $newSize) {
-                Write-Host "[SKIPPED] $log : Current size ($currentSize MB) is already greater than or equal to $newSize MB." -ForegroundColor Yellow
-                Write-Host ""
-                continue
-            }
-            if ($Auto) {
-                $response = "Y"
-            } else {
-                $response = Read-Host "Your current setting is $currentSize MB. Do you want to change it to 1024 MB? (Y/n)"
-            }
-            if ($response -eq "" -or $response -eq "Y" -or $response -eq "y") {
-                wevtutil sl $log /ms:$oneGB 2>&1 | Out-Null
-                Write-Host "[OK] $log : 1024 MB" -ForegroundColor Green
-            } else {
-                Write-Host "[SKIPPED] $log" -ForegroundColor Yellow
-            }
-        }
-        catch {
-            Write-Host "[ERROR] $log : $_" -ForegroundColor Red
-        }
-        Write-Host ""
-    }
-
-    # その他の重要なログを128MBに設定
     $mediumLogs = @(
         "System",
         "Application",
@@ -1523,202 +1418,18 @@ function ConfigureAuditSettings {
         "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational",
         "Microsoft-Windows-TaskScheduler/Operational"
     )
-
-    foreach ($log in $mediumLogs) {
-        try {
-            $logInfo = Get-WinEvent -ListLog $log -ErrorAction Stop
-            $currentSize = [math]::Floor($logInfo.MaximumSizeInBytes / 1MB)
-            $newSize = 128
-            Write-Host "Log: $log"
-            if ($currentSize -ge $newSize) {
-                Write-Host "[SKIPPED] $log : Current size ($currentSize MB) is already greater than or equal to $newSize MB." -ForegroundColor Yellow
-                Write-Host ""
-                continue
-            }
-            if ($Auto) {
-                $response = "Y"
-            } else {
-                $response = Read-Host "Your current setting is $currentSize MB. Do you want to change it to 128 MB? (Y/n)"
-            }
-            if ($response -eq "" -or $response -eq "Y" -or $response -eq "y") {
-                wevtutil sl $log /ms:$oneTwentyEightMB 2>&1 | Out-Null
-                Write-Host "[OK] $log : 128 MB" -ForegroundColor Green
-            } else {
-                Write-Host "[SKIPPED] $log" -ForegroundColor Yellow
-            }
-        }
-        catch {
-            Write-Host "[ERROR] $log : $_" -ForegroundColor Red
-        }
-        Write-Host ""
+    foreach ($name in $largeLogs + $mediumLogs) {
+        $size = if ($largeLogs -contains $name) { 1GB } else { 128MB }
+        [pscustomobject]@{ Group='EventLogs'; Kind='Size'; Key="Size|$name"; Name=$name; Label="$name maximum size"; Desired="$size" }
     }
-
-    # 特定のログの有効化
-    Write-Host "Enabling Event Logs..."
-    Write-Host ""
-    foreach ($log in @("Microsoft-Windows-TaskScheduler/Operational", "Microsoft-Windows-DriverFrameworks-UserMode/Operational", "Microsoft-Windows-Crypto-DPAPI/Debug")) {
-        try {
-            $logInfo = Get-WinEvent -ListLog $log -ErrorAction Stop
-            $currentState = if ($logInfo.IsEnabled) { "Enabled" } else { "Disabled" }
-            $newState = "Enabled"
-            Write-Host "Log: $log"
-            if ($currentState -eq $newState) {
-                Write-Host "[SKIPPED] $log : Already Enabled." -ForegroundColor Yellow
-                Write-Host ""
-                continue
-            }
-            if ($Auto) {
-                $response = "Y"
-            } else {
-                $response = Read-Host "Your current setting is $currentState. Do you want to change it to Enabled? (Y/n)"
-            }
-            if ($response -eq "" -or $response -eq "Y" -or $response -eq "y") {
-                wevtutil sl $log /e:true 2>&1 | Out-Null
-                Write-Host "[OK] Enabled: $log" -ForegroundColor Green
-            } else {
-                Write-Host "[SKIPPED] $log" -ForegroundColor Yellow
-            }
-        }
-        catch {
-            Write-Host "[ERROR] Failed to enable $log : $_" -ForegroundColor Red
-        }
-        Write-Host ""
+    # Resize before enabling. Restore in reverse order so a previously
+    # disabled debug channel is disabled again before its limit is restored.
+    foreach ($name in 'Microsoft-Windows-TaskScheduler/Operational','Microsoft-Windows-DriverFrameworks-UserMode/Operational','Microsoft-Windows-Crypto-DPAPI/Debug') {
+        [pscustomobject]@{ Group='EventLogs'; Kind='Enabled'; Key="Enabled|$name"; Name=$name; Label="$name enabled"; Desired='True' }
     }
+}
 
-    # PowerShell ロギングの設定
-    Write-Host "Configuring PowerShell Logging..."
-    Write-Host ""
-    # 64bit の PowerShell と GPO が読むのは Wow6432Node の無いパス。
-    # 32bit の PowerShell 用に Wow6432Node 側も併せて設定する。
-    $regPaths = @()
-    foreach ($root in $script:PowerShellPolicyRoots) {
-        $regPaths += @{Path = "$root\ModuleLogging";      Name = "EnableModuleLogging";      Value = 1}
-        $regPaths += @{Path = "$root\ScriptBlockLogging"; Name = "EnableScriptBlockLogging"; Value = 1}
-    }
-    Set-RegistryConfig -RegPaths $regPaths -Auto:$Auto
-
-    # モジュール名レジストリの設定
-    foreach ($root in $script:PowerShellPolicyRoots) {
-    try {
-        $moduleLoggingPath = "$root\ModuleLogging\ModuleNames"
-        $currentValue = "Not Set"
-        $pathExists = Test-Path $moduleLoggingPath
-        if ($pathExists) {
-            $prop = Get-ItemProperty -Path $moduleLoggingPath -Name "*" -ErrorAction SilentlyContinue
-            if ($prop) {
-                $currentValue = $prop."*"
-            }
-        }
-        Write-Host "Registry: $moduleLoggingPath"
-        if ($currentValue -eq "*") {
-            Write-Host "[SKIPPED] Module logging : Already set to * (all modules)." -ForegroundColor Yellow
-            Write-Host ""
-        } else
-        {
-            if ($Auto)
-            {
-                $response = "Y"
-            }
-            else
-            {
-                $response = Read-Host "Your current setting is $currentValue. Do you want to change it to * (all modules)? (Y/n)"
-            }
-            if ($response -eq "" -or $response -eq "Y" -or $response -eq "y")
-            {
-                if (-not $pathExists)
-                {
-                    New-Item -Path $moduleLoggingPath -Force | Out-Null
-                }
-                Set-ItemProperty -Path $moduleLoggingPath -Name "*" -Value "*" -Type String
-                Write-Host "[OK] Module logging enabled for all modules" -ForegroundColor Green
-            }
-            else
-            {
-                Write-Host "[SKIPPED] Module logging" -ForegroundColor Yellow
-            }
-        }
-    }
-    catch {
-        Write-Host "[ERROR] Failed to configure module names: $_" -ForegroundColor Red
-    }
-    Write-Host ""
-    }
-
-    # コマンドライン監査の有効化
-    Write-Host "Enabling Command Line Auditing..."
-    Write-Host ""
-    $regPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit"
-    $valueName = "ProcessCreationIncludeCmdLine_Enabled"
-    try {
-        $currentValue = "Not Set"
-        if (Test-Path $regPath) {
-            $prop = Get-ItemProperty -Path $regPath -Name $valueName -ErrorAction SilentlyContinue
-            $currentValue = $prop.$valueName
-        }
-        Write-Host "Registry: $regPath"
-        if ($currentValue -eq 1) {
-            Write-Host "[SKIPPED] Command Line Auditing : Already Enabled." -ForegroundColor Yellow
-            Write-Host ""
-        } else
-        {
-            if ($Auto)
-            {
-                $response = "Y"
-            }
-            else
-            {
-                $response = Read-Host "Your current setting is $currentValue. Do you want to change it to 1 (Enabled)? (Y/n)"
-            }
-            if ($response -eq "" -or $response -eq "Y" -or $response -eq "y")
-            {
-                $regPath = $regPath -replace "HKLM:", "HKLM"
-                $arguments = "add $regPath /v $valueName /f /t REG_DWORD /d 1"
-                $process = Start-Process -FilePath "reg.exe" -ArgumentList $arguments -Wait -PassThru -NoNewWindow -RedirectStandardOutput "NUL"
-                if ($process.ExitCode -eq 0)
-                {
-                    Write-Host "[OK] Command line auditing enabled" -ForegroundColor Green
-                }
-                else
-                {
-                    Write-Host "[ERROR] Command line auditing failed (ExitCode: $( $process.ExitCode ))" -ForegroundColor Red
-                }
-            }
-            else
-            {
-                Write-Host "[SKIPPED] Command line auditing" -ForegroundColor Yellow
-            }
-        }
-    }
-    catch {
-        Write-Host "[ERROR] Failed to check command line auditing: $_" -ForegroundColor Red
-    }
-    Write-Host ""
-
-    # NTLM認証の監査設定
-    Write-Host "Configuring NTLM Audit Settings..."
-    Write-Host ""
-    $regPaths = @(
-        @{Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; Name = "RestrictSendingNTLMTraffic"; Value = 2},
-        @{Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; Name = "AuditReceivingNTLMTraffic"; Value = 2}
-    )
-    Set-RegistryConfig -RegPaths $regPaths -Auto:$Auto
-
-    Set-WelaDomainNtlmAudit -Auto:$Auto
-
-    # LDAP query logging (Directory Service EventID 1644) - domain controllers only.
-    # "15 Field Engineering" = 5 makes expensive / inefficient LDAP searches log as 1644, which surfaces
-    # BloodHound / SharpHound-style directory reconnaissance. Only applied where the NTDS role is present.
-    if (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters") {
-        Write-Host "Configuring LDAP query logging (1644) on this domain controller..."
-        Write-Host ""
-        Set-RegistryConfig -RegPaths @(
-            @{Path = "HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Diagnostics"; Name = "15 Field Engineering"; Value = 5}
-        ) -Auto:$Auto
-    }
-
-    # 監査ポリシーの設定
-    Write-Host "Configuring Audit Policies..."
-    Write-Host ""
+function Get-WelaBaselineAuditTargets {
     $auditPolicies = @(
         @{Category = "Account Logon"; Name = "Credential Validation"; GUID = "0CCE923F-69AE-11D9-BED3-505054503030"},
         @{Category = "Account Logon"; Name = "Kerberos Authentication Service"; GUID = "0CCE9242-69AE-11D9-BED3-505054503030"},
@@ -1755,113 +1466,375 @@ function ConfigureAuditSettings {
         @{Category = "System"; Name = "System Integrity"; GUID = "0CCE9212-69AE-11D9-BED3-505054503030"},
         @{Category = "System"; Name = "Other System Events"; GUID = "0CCE9214-69AE-11D9-BED3-505054503030"}
     )
+    foreach ($policy in $auditPolicies) {
+        [pscustomobject]@{ Group='AuditPolicy'; Kind='Policy'; Key="Policy|$($policy.GUID)"; Name=$policy.GUID
+            Label="$($policy.Category) - $($policy.Name)"; Desired='3' }
+    }
+}
 
-    $currentAuditPol = GetAuditpol
+function New-WelaBaselineRegistryTarget {
+    param($Path, $Name, $Desired, $Group = 'Registry')
+    [pscustomobject]@{ Group=$Group; Kind='Value'; Key="Value|$Path|$Name"; Path=$Path; Name=$Name
+        Label="HKLM\$Path\$Name"; Desired=$Desired }
+}
 
-    foreach ($policy in $auditPolicies)
-    {
-        $newSetting = "Success and Failure"
-        $currentSetting = if ($currentAuditPol.ContainsKey($policy.GUID))
-        {
-            $currentAuditPol[$policy.GUID]
+function Get-WelaBaselineCA {
+    # The active local CA is authoritative, including on hosts without the
+    # ServerManager PowerShell module. Never use an old CA name from a backup.
+    $path = 'SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path)
+    if (-not $key) { return }
+    try { $name = $key.GetValue('Active', $null, 'DoNotExpandEnvironmentNames') }
+    finally { $key.Dispose() }
+    if ($null -eq $name) { return }
+    if ($name -isnot [string] -or $name -match '[\\/\x00-\x1f]' -or $name -in '','.','..') { throw 'Invalid active CA name.' }
+    $ca = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("$path\$name")
+    if (-not $ca) { throw 'The active CA configuration is unavailable.' }
+    $ca.Dispose()
+    return "$path\$name"
+}
+
+function Get-WelaBaselineTargets {
+    param([string[]]$Control)
+    if ($Control -contains 'EventLogs') { Get-WelaBaselineLogTargets }
+    if ($Control -contains 'Registry') {
+        foreach ($psRoot in $script:PowerShellPolicyRoots) {
+            $root = $psRoot.Substring(6) # HKLM:\
+            New-WelaBaselineRegistryTarget "$root\ModuleLogging" EnableModuleLogging 'DWord:1'
+            New-WelaBaselineRegistryTarget "$root\ScriptBlockLogging" EnableScriptBlockLogging 'DWord:1'
+            New-WelaBaselineRegistryTarget "$root\ModuleLogging\ModuleNames" '*' 'String:*'
         }
-        else
-        {
-            "Unknown"
-        }
+        New-WelaBaselineRegistryTarget 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' ProcessCreationIncludeCmdLine_Enabled 'DWord:1'
+        $ntlm = 'SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
+        New-WelaBaselineRegistryTarget $ntlm RestrictSendingNTLMTraffic 'DWord:2'
+        New-WelaBaselineRegistryTarget $ntlm AuditReceivingNTLMTraffic 'DWord:2'
 
-        Write-Host "Audit Policy: $( $policy.Category ) - $( $policy.Name )"
-        if ($currentSetting -eq $newSetting)
-        {
-            Write-Host "[SKIPPED] $( $policy.Category ) - $( $policy.Name ) : Already set to $newSetting." -ForegroundColor Yellow
-            Write-Host ""
+        $domain = Get-WelaDomainNtlmState
+        Write-Host "Domain NTLM auditing: $($domain.Description)"
+        if ($domain.Applicable) {
+            if (-not $domain.Readable) { throw 'Cannot read the domain NTLM policy.' }
+            New-WelaBaselineRegistryTarget 'SYSTEM\CurrentControlSet\Services\Netlogon\Parameters' AuditNTLMInDomain 'DWord:7'
+        }
+        if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' -ErrorAction Stop) {
+            New-WelaBaselineRegistryTarget 'SYSTEM\CurrentControlSet\Services\NTDS\Diagnostics' '15 Field Engineering' 'DWord:5'
+        }
+    }
+    if ($Control -contains 'AuditPolicy') { Get-WelaBaselineAuditTargets }
+    if ($Control -contains 'ADCS') {
+        $ca = Get-WelaBaselineCA
+        if ($ca) { New-WelaBaselineRegistryTarget $ca AuditFilter 'DWord:127' ADCS }
+        else { Write-Host '[N/A] No active local certification authority.' }
+    }
+}
+
+function Read-WelaBaselineRegistry {
+    param($Target)
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Target.Path)
+    if (-not $key) { return 'Absent' }
+    try {
+        if ($key.GetValueNames() -notcontains $Target.Name) { return 'Absent' }
+        $kind = $key.GetValueKind($Target.Name).ToString()
+        # The baseline sets DWORDs and one literal '*' string. Refuse to
+        # overwrite data we cannot round-trip, and never expand %variables%.
+        if ($kind -notin 'DWord','String','ExpandString','QWord') { throw "Unsupported $kind value at $($Target.Label)." }
+        $value = $key.GetValue($Target.Name, $null, 'DoNotExpandEnvironmentNames')
+        if ($null -eq $value) { throw "Registry value disappeared at $($Target.Label)." }
+        return "$($kind):$value"
+    } finally { $key.Dispose() }
+}
+
+function Get-WelaBaselineValue {
+    param($Target)
+    switch ($Target.Kind) {
+        'Value' { return Read-WelaBaselineRegistry $Target }
+        'Policy' { return [string](Get-WelaIisAuditPolicyMask $Target.Name) }
+        { $_ -in 'Size','Enabled' } {
+            try { $log = [Diagnostics.Eventing.Reader.EventLogConfiguration]::new($Target.Name) }
+            catch {
+                if ($_.Exception.GetBaseException() -is [Diagnostics.Eventing.Reader.EventLogNotFoundException]) { return }
+                throw
+            }
+            try {
+                if ($Target.Kind -eq 'Size') { return [string]$log.MaximumSizeInBytes }
+                return [string]$log.IsEnabled
+            } finally { $log.Dispose() }
+        }
+        default { throw 'Unknown baseline target.' }
+    }
+}
+
+function Assert-WelaBaselineValue {
+    param($Target, $Value)
+    if ($Value -isnot [string]) { throw "Missing or invalid state for $($Target.Label)." }
+    switch ($Target.Kind) {
+        'Value' {
+            if ($Value -ceq 'Absent' -or $Value -cmatch '\A(?:String|ExpandString):[^\x00]*\z') { return }
+            if ($Value -cmatch '\ADWord:(-?\d+)\z') { $null = [int]$Matches[1]; return }
+            if ($Value -cmatch '\AQWord:(-?\d+)\z') { $null = [long]$Matches[1]; return }
+        }
+        'Policy' { if ($Value -cmatch '\A[0-3]\z') { return } }
+        'Size' { if ($Value -cmatch '\A[0-9]+\z' -and [long]$Value -ge 1MB -and [long]$Value % 64KB -eq 0) { return } }
+        'Enabled' { if ($Value -cin 'True','False') { return } }
+    }
+    throw "Invalid $($Target.Kind) setting for $($Target.Label)."
+}
+
+function Format-WelaBaselineValue {
+    param($Target, $Value)
+    switch ($Target.Kind) {
+        'Size'   { return "$([long]$Value / 1MB) MiB" }
+        'Policy' { return @('No auditing','Success','Failure','Success and Failure')[[int]$Value] }
+        default  { return ($Value -replace '[\x00-\x1f\x7f]', '?') }
+    }
+}
+
+function Invoke-WelaBaselineTool {
+    param([ValidateSet('wevtutil.exe','auditpol.exe')]$Name, [string[]]$Arguments)
+    $command = Get-Command -Name "$env:SystemRoot\System32\$Name" -CommandType Application -ErrorAction Stop
+    # On 5.1 redirected native errors can otherwise hide the exit code.
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    # PowerShell writes the native exit status to the global scope. A
+    # same-named local variable would hide the actual result.
+    $global:LASTEXITCODE = $null
+    $output = & $command @Arguments 2>&1
+    $code = $global:LASTEXITCODE
+    if ($code -ne 0) { throw "$Name failed (exit $code). $(@($output) -join ' ')" }
+}
+
+function Set-WelaBaselineRegistry {
+    param($Target, $Value)
+    if ($Target.Group -eq 'ADCS') {
+        if ((Get-WelaBaselineCA) -cne $Target.Path) { throw 'The active CA changed. Review the configuration.' }
+        $status = (Get-Service -Name CertSvc -ErrorAction Stop).Status
+        if ($status -notin 'Running','Stopped') { throw "Certificate Services is $status. Retry after the service stabilizes." }
+    }
+    if ($Target.Name -eq 'AuditNTLMInDomain') {
+        if ($Value -ceq 'DWord:7') { Set-WelaDomainNtlmAudit -Auto; return }
+        $domain = Get-WelaDomainNtlmState
+        if (-not $domain.Applicable -or -not $domain.Readable) { throw 'Cannot confirm domain controller role and NTLM policy.' }
+    }
+    if ($Target.Name -eq '15 Field Engineering' -and -not (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' -ErrorAction Stop)) {
+        throw 'NTDS is no longer present.'
+    }
+    # RegistryKey operations treat the ModuleNames value named '*' literally.
+    # Never delete a key: an administrator may have added other values since.
+    $base = [Microsoft.Win32.Registry]::LocalMachine
+    if ($Value -ceq 'Absent') {
+        $key = $base.OpenSubKey($Target.Path, $true)
+        if (-not $key) { throw "Registry key disappeared at $($Target.Label)." }
+        try { $key.DeleteValue($Target.Name, $true) } finally { $key.Dispose() }
+    } else {
+        $kind, $data = $Value -split ':', 2
+        if ($kind -eq 'DWord') { $data = [int]$data }
+        if ($kind -eq 'QWord') { $data = [long]$data }
+        $key = $base.CreateSubKey($Target.Path)
+        try { $key.SetValue($Target.Name, $data, [Microsoft.Win32.RegistryValueKind]$kind) }
+        finally { $key.Dispose() }
+    }
+    if ($Target.Group -eq 'ADCS' -and $status -eq 'Running') {
+        Restart-Service -Name CertSvc -ErrorAction Stop
+        if ((Get-Service -Name CertSvc -ErrorAction Stop).Status -ne 'Running') { throw 'Certificate Services did not restart.' }
+    }
+}
+
+function Set-WelaBaselineValue {
+    param($Target, $Value)
+    Assert-WelaBaselineValue $Target $Value
+    switch ($Target.Kind) {
+        'Value' { Set-WelaBaselineRegistry $Target $Value }
+        'Size' { Invoke-WelaBaselineTool wevtutil.exe @('sl', $Target.Name, "/ms:$Value") }
+        'Enabled' { Invoke-WelaBaselineTool wevtutil.exe @('sl', $Target.Name, "/e:$($Value.ToLowerInvariant())") }
+        'Policy' {
+            $success = if ([int]$Value -band 1) { '/success:enable' } else { '/success:disable' }
+            $failure = if ([int]$Value -band 2) { '/failure:enable' } else { '/failure:disable' }
+            Invoke-WelaBaselineTool auditpol.exe @('/set', "/subcategory:{$($Target.Name)}", $success, $failure)
+        }
+        default { throw 'Unknown baseline target.' }
+    }
+}
+
+function Show-WelaBaselineChange {
+    param($Change)
+    $t = $Change.Target
+    $from = Format-WelaBaselineValue $t $Change.Before
+    $to = Format-WelaBaselineValue $t $Change.After
+    Write-Host "  $($t.Label) : $from -> $to"
+    if ($t.Name -eq 'RestrictSendingNTLMTraffic' -and $Change.After -ceq 'DWord:2') {
+        Write-Host '[WARN] Deny all outgoing NTLM traffic. This can prevent authentication to remote servers.' -ForegroundColor Yellow
+    }
+    if ($t.Group -eq 'ADCS') {
+        Write-Host '[WARN] Changing AuditFilter restarts Certificate Services if it is running.' -ForegroundColor Yellow
+    }
+    if ($t.Kind -eq 'Size' -and [long]$Change.After -lt [long]$Change.Before) {
+        Write-Host '[WARN] A smaller log can reduce retention. Export any events you need first.' -ForegroundColor Yellow
+    }
+}
+
+function Get-WelaBaselinePlan {
+    param([string[]]$Control, [switch]$Snapshot, [switch]$Auto)
+    foreach ($target in (Get-WelaBaselineTargets $Control)) {
+        $before = Get-WelaBaselineValue $target
+        if ($null -eq $before -and $target.Group -eq 'EventLogs') {
+            Write-Host "[N/A] $($target.Name) is not installed."
             continue
         }
-        if ($Auto) {
-            $response = "Y"
-        } else {
-            $response = Read-Host "Your current setting is $currentSetting. Do you want to change it to $newSetting? (Y/n)"
+        Assert-WelaBaselineValue $target $before
+        $change = [pscustomobject]@{ Target=$target; Before=$before; After=$target.Desired }
+        if ($Snapshot) { $change.After = $null; $change; continue }
+        if ($before -ceq $target.Desired -or ($target.Kind -eq 'Size' -and [long]$before -ge [long]$target.Desired)) {
+            Write-Host "[SKIPPED] $($target.Label) is already configured."
+            continue
         }
-        if ($response -eq "" -or $response -eq "Y" -or $response -eq "y") {
-            $arguments = "/set /subcategory:{$($policy.GUID)} /success:enable /failure:enable"
-            $process = Start-Process -FilePath "auditpol.exe" -ArgumentList $arguments -Wait -PassThru -NoNewWindow -RedirectStandardOutput "NUL"
-
-            if ($process.ExitCode -eq 0) {
-                Write-Host "[OK] $($policy.Category) - $($policy.Name)" -ForegroundColor Green
-            }
-            else {
-                Write-Host "[ERROR] $($policy.Category) - $($policy.Name) (ExitCode: $($process.ExitCode))" -ForegroundColor Red
-            }
-        } else {
-            Write-Host "[SKIPPED] $($policy.Category) - $($policy.Name)" -ForegroundColor Yellow
-        }
-        Write-Host ""
+        Show-WelaBaselineChange $change
+        if ($Auto -or (Read-Host 'Include this change? (Y/n)') -in '','y') { $change }
     }
+}
 
-    # AD CS AuditFilter の設定
-    Write-Host "Configuring AD CS Audit Settings..."
+function Save-WelaBaselinePlan {
+    param($Plan, [ValidateSet('Snapshot','Configure','Restore')]$Kind)
+    $id = 'WELA-CONFIG-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture) + '-' + [guid]::NewGuid().ToString('N').Substring(0,12)
+    $items = @(foreach ($change in $Plan) {
+        [pscustomobject]@{ Group=$change.Target.Group; Key=$change.Target.Key; Before=$change.Before; After=$change.After }
+    })
+    $data = [pscustomobject]@{ Id=$id; Kind=$Kind; Items=$items }
+    Write-WelaProtectedBackupFile $id before $data -Baseline
+    Write-Host "[OK] Verified backup: $id ($Kind, $($items.Count) settings)" -ForegroundColor Green
+    Write-Host "Restore with: .\WELA.ps1 configure -Action Restore -Backup $id"
+    return $id
+}
+
+function Get-WelaBaselineRestorePlan {
+    param($Id, [string[]]$Control, [switch]$Auto)
+    $saved = Read-WelaProtectedBackupFile $Id before -Baseline
+    if ($saved.Id -cne $Id -or $saved.Kind -cnotin 'Configure','Restore','Snapshot' -or -not $saved.Items.Count) {
+        throw 'Invalid configure backup.'
+    }
+    $receipt = $null
+    if ($saved.Kind -eq 'Snapshot') {
+        Write-Host '[WARN] This is a manual snapshot. Restoring it replaces later changes to the selected settings.' -ForegroundColor Yellow
+    } else {
+        $receipt = Read-WelaProtectedBackupFile $Id after -Baseline
+        if (-not $receipt) {
+            if ($Auto) { throw 'Interrupted configuration requires interactive review. Retry without -Auto.' }
+            Write-Host '[WARN] Interrupted run. Check which changes were applied before restoring.' -ForegroundColor Yellow
+        } elseif ($receipt.Id -cne $Id -or $null -eq $receipt.Started) {
+            throw 'Invalid configure backup receipt.'
+        }
+    }
+    $rows = @($saved.Items | Where-Object { $Control -contains $_.Group })
+    if (-not $rows.Count) { throw 'This backup contains no settings for the selected controls.' }
+    $catalog = @{}
+    foreach ($target in (Get-WelaBaselineTargets $rows.Group)) { $catalog[$target.Key] = $target }
+    $seen = @{}
+    $plan = @()
+    foreach ($row in $rows) {
+        if ($row.Key -isnot [string] -or $seen.ContainsKey($row.Key)) { throw 'Invalid or duplicate backup setting.' }
+        $seen[$row.Key] = $true
+        if ($receipt -and $receipt.Started -cnotcontains $row.Key) { continue }
+        $target = $catalog[$row.Key]
+        if (-not $target -or $target.Group -cne $row.Group -or $target.Key -cne $row.Key) {
+            throw "Cannot match $($row.Key) to the current computer. Check installed roles or select unaffected groups with -Control."
+        }
+        Assert-WelaBaselineValue $target $row.Before
+        if ($saved.Kind -ne 'Snapshot') {
+            Assert-WelaBaselineValue $target $row.After
+            if ($saved.Kind -eq 'Configure' -and $row.After -cne $target.Desired) { throw "Unexpected baseline for $($target.Label)." }
+        }
+        $current = Get-WelaBaselineValue $target
+        Assert-WelaBaselineValue $target $current
+        if ($current -ceq $row.Before) { continue }
+        if ($saved.Kind -ne 'Snapshot' -and $current -cne $row.After) {
+            throw "A later change conflicts with $($target.Label). Check Group Policy or use -Control to restore other groups."
+        }
+        $plan += [pscustomobject]@{ Target=$target; Before=$current; After=$row.Before }
+    }
+    # Reverse the write order (including an undo of a previous restore).
+    [array]::Reverse($plan)
+    return $plan
+}
+
+function Assert-WelaBaselinePlan {
+    param($Plan, [ValidateSet('Before','After')]$Stage)
+    foreach ($change in $Plan) {
+        if ((Get-WelaBaselineValue $change.Target) -cne $change.$Stage) {
+            throw "Unexpected $Stage state for $($change.Target.Label). Check concurrent changes or Group Policy."
+        }
+    }
+}
+
+function Invoke-WelaBaselineChanges {
+    param($Plan, [ValidateSet('Configure','Restore')]$Kind)
+    # Preflight all accepted changes, including after the confirmation prompt.
+    # An automatic backup covers only this plan. The receipt narrows it to
+    # attempted writes if the run fails partway through.
+    Assert-WelaBaselinePlan $Plan Before
+    $id = Save-WelaBaselinePlan $Plan $Kind
+    $started = [Collections.Generic.List[string]]::new()
     try {
-        $installed = (Get-WindowsFeature -Name AD-Certificate).InstallState -eq "Installed"
+        foreach ($change in $Plan) {
+            Assert-WelaBaselinePlan @($change) Before
+            $started.Add($change.Target.Key)
+            Set-WelaBaselineValue $change.Target $change.After
+            Assert-WelaBaselinePlan @($change) After
+            Write-Host "[OK] Verified $($change.Target.Label)" -ForegroundColor Green
+        }
+        Assert-WelaBaselinePlan $Plan After
     } catch {
-        $installed = $false
-    }
-
-    if ($installed) {
+        $failure = $_.Exception.Message
+        throw "$Kind failed at $($change.Target.Label). $failure Some settings may have changed. Backup: $id."
+    } finally {
         try {
-            $csRootKey = "HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration\"
-            $caName = (Get-ItemProperty $csRootKey -ErrorAction Stop).Active
-            $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration\$caName"
-            $prop = Get-ItemProperty -Path $regPath -Name "AuditFilter" -ErrorAction SilentlyContinue
-            $currentValue = if ($null -ne $prop) { [int]$prop.AuditFilter } else { "Not Set" }
-            if ($currentValue -eq 127) {
-                Write-Host "[OK] AuditFilter is already 127" -ForegroundColor Green
-            }
-            else {
-                $proceed = $false
-                if ($Auto) {
-                    $proceed = $true
-                }
-                else {
-                    $response = Read-Host "Do you want to set AuditFilter to 127 and restart Certificate Services? (Y/n)"
-                    $proceed = ($response -eq "" -or $response -match "^[Yy]$")
-                }
-
-                if ($proceed) {
-                    try {
-                        # AuditFilter の設定
-                        & certutil.exe -setreg "CA\AuditFilter" 127 >$null 2>&1
-                        # 証明書サービスの再起動
-                        Restart-Service -Name "CertSvc" -Force -ErrorAction Stop
-                        # 反映確認
-                        $propAfter = Get-ItemProperty -Path $regPath -Name "AuditFilter" -ErrorAction SilentlyContinue
-                        $newValue = if ($null -ne $propAfter) { [int]$propAfter.AuditFilter } else { $null }
-
-                        if ($newValue -eq 127) {
-                            Write-Host "[OK] AuditFilter set to 127 and CertSvc restarted" -ForegroundColor Green
-                        }
-                        else {
-                            Write-Host "[ERROR] AuditFilter did not apply as expected (current: $newValue)" -ForegroundColor Red
-                        }
-                    }
-                    catch {
-                        Write-Host "[ERROR] Failed to set AuditFilter or restart CertSvc: $_" -ForegroundColor Red
-                    }
-                }
-                else {
-                    Write-Host "[SKIP] No changes applied to AuditFilter"
-                }
-            }
-        }
-        catch {
-            Write-Host "[ERROR] Failed to process AD CS audit settings: $_" -ForegroundColor Red
+            Write-WelaProtectedBackupFile $id after ([pscustomobject]@{ Id=$id; Started=$started.ToArray() }) -Baseline
+        } catch {
+            throw "Could not finish the receipt for $id. $failure $_ The verified original is retained. Review it interactively."
         }
     }
-    else {
-        Write-Host "[INFO] AD Certificate Services is not installed. Skipping." -ForegroundColor Yellow
-    }
-    Write-Host ""
+    Write-Host "[OK] $Kind completed. Verified $($Plan.Count) setting(s)." -ForegroundColor Green
+}
 
-    Write-Host "Configuration completed successfully" -ForegroundColor Green
+function ConfigureAuditSettings {
+    param([string]$Action = 'Configure', [string]$Backup, [string[]]$Control = $script:WelaConfigControls, [switch]$Auto)
+    $ErrorActionPreference = 'Stop'
+    if ($Action -eq 'ListBackups') {
+        $directory = Get-WelaBackupDirectory -Baseline -AllowMissing
+        $ids = @(if ($directory) {
+            Get-ChildItem -LiteralPath $directory -File -Filter '*.before' -ErrorAction Stop |
+                Where-Object { $_.BaseName -cmatch $script:WelaConfigBackupPattern } |
+                Sort-Object BaseName -Descending | ForEach-Object { $_.BaseName }
+        })
+        if (-not $ids.Count) { Write-Host 'No configure backups found on this computer.' }
+        foreach ($id in $ids) {
+            try {
+                $saved = Read-WelaProtectedBackupFile $id before -Baseline
+                $status = $saved.Kind
+                if ($status -ne 'Snapshot' -and -not (Read-WelaProtectedBackupFile $id after -Baseline)) { $status += ', interrupted' }
+                Write-Host "$id ($status, $($saved.Items.Count) settings)"
+            } catch { Write-Host "[WARN] $id (unreadable) $_" -ForegroundColor Yellow }
+        }
+        return
+    }
+    if ($Action -eq 'Backup') {
+        $plan = @(Get-WelaBaselinePlan $Control -Snapshot)
+        if (-not $plan.Count) { Write-Host 'No applicable settings to back up.'; return }
+        $null = Save-WelaBaselinePlan $plan Snapshot
+        return
+    }
+    if ($Action -eq 'Restore') {
+        $plan = @(Get-WelaBaselineRestorePlan $Backup $Control -Auto:$Auto)
+        if (-not $plan.Count) { Write-Host 'The selected settings already match. Nothing to restore.'; return }
+        Write-Host "Restore settings from $Backup on this computer:"
+        foreach ($change in $plan) { Show-WelaBaselineChange $change }
+        if (-not $Auto -and (Read-Host 'Restore these settings? (y/N)') -ne 'y') {
+            Write-Host 'Restore cancelled. Nothing was changed.'
+            return
+        }
+        Invoke-WelaBaselineChanges $plan Restore
+    } else {
+        $plan = @(Get-WelaBaselinePlan $Control -Auto:$Auto)
+        if (-not $plan.Count) { Write-Host 'No changes selected or needed.'; return }
+        Invoke-WelaBaselineChanges $plan Configure
+    }
 }
 
 $logo = @"
@@ -3428,8 +3401,8 @@ function Test-WelaIisScopeCompliant {
 function Get-WelaBackupDirectory {
     # ProgramData permits ordinary users to create subdirectories. Create with the
     # final ACL atomically and reject a pre-created directory we cannot trust.
-    param([switch]$Create, [switch]$AllowMissing, [switch]$Sacl)
-    $name = if ($Sacl) { 'WELA-SaclAuditing' } else { 'WELA-IisAuditing' }
+    param([switch]$Create, [switch]$AllowMissing, [switch]$Sacl, [switch]$Baseline)
+    $name = if ($Baseline) { 'WELA-Configure' } elseif ($Sacl) { 'WELA-SaclAuditing' } else { 'WELA-IisAuditing' }
     $path = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) $name
     $directory = [IO.DirectoryInfo]::new($path)
     $acl = [Security.AccessControl.DirectorySecurity]::new()
@@ -3853,14 +3826,28 @@ function Restore-WelaSaclBackup {
     }
 }
 
+# Preserve the IIS file format and entropy. The baseline uses the same
+# local protection with its own ID namespace, directory and DPAPI entropy.
 function Write-WelaIisBackupFile {
-    # Separate, immutable files. A partial run must never overwrite its pre-change state.
     param([string]$Id, [ValidateSet('before','after')]$Stage, $Data)
+    Write-WelaProtectedBackupFile $Id $Stage $Data
+}
+
+function Read-WelaIisBackupFile {
+    param([string]$Id, [ValidateSet('before','after')]$Stage)
+    Read-WelaProtectedBackupFile $Id $Stage
+}
+
+function Write-WelaProtectedBackupFile {
+    # Separate, immutable files. A partial run must never overwrite its pre-change state.
+    param([string]$Id, [ValidateSet('before','after')]$Stage, $Data, [switch]$Baseline)
     $ErrorActionPreference = 'Stop'
-    if ($Id -cnotmatch $script:WelaIisBackupPattern) { throw 'Invalid IIS backup ID.' }
-    $path = Join-Path (Get-WelaBackupDirectory -Create) "$Id.$Stage"
+    $pattern = if ($Baseline) { $script:WelaConfigBackupPattern } else { $script:WelaIisBackupPattern }
+    if ($Id -cnotmatch $pattern) { throw 'Invalid backup ID.' }
+    $path = Join-Path (Get-WelaBackupDirectory -Baseline:$Baseline -Create) "$Id.$Stage"
     $json = ConvertTo-Json -InputObject $Data -Depth 8 -Compress
-    $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.iis-auditing.v1.$Id.$Stage")
+    $purpose = if ($Baseline) { 'configure' } else { 'iis-auditing' }
+    $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.$purpose.v1.$Id.$Stage")
     Add-Type -AssemblyName System.Security
     $bytes = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($json), $entropy, 'LocalMachine')
     # Publish only a verified complete file. A crash leaves at most an ignored
@@ -3869,7 +3856,7 @@ function Write-WelaIisBackupFile {
     $file = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
     try {
         try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
-        if ((Read-WelaIisBackupFile $Id $Stage -VerifyPending) -cne $json) { throw "Backup verification failed for $path." }
+        if ((Read-WelaProtectedBackupFile $Id $Stage -Baseline:$Baseline -VerifyPending) -cne $json) { throw "Backup verification failed for $path." }
         [IO.File]::Move($temp, $path)
     } catch {
         [IO.File]::Delete($temp)
@@ -3877,15 +3864,17 @@ function Write-WelaIisBackupFile {
     }
 }
 
-function Read-WelaIisBackupFile {
-    param([string]$Id, [ValidateSet('before','after')]$Stage, [switch]$VerifyPending)
+function Read-WelaProtectedBackupFile {
+    param([string]$Id, [ValidateSet('before','after')]$Stage, [switch]$VerifyPending, [switch]$Baseline)
     $ErrorActionPreference = 'Stop'
-    if ($Id -cnotmatch $script:WelaIisBackupPattern) { throw 'Invalid IIS backup ID.' }
-    $path = Join-Path (Get-WelaBackupDirectory) "$Id.$Stage"
+    $pattern = if ($Baseline) { $script:WelaConfigBackupPattern } else { $script:WelaIisBackupPattern }
+    if ($Id -cnotmatch $pattern) { throw 'Invalid backup ID.' }
+    $path = Join-Path (Get-WelaBackupDirectory -Baseline:$Baseline) "$Id.$Stage"
     if ($VerifyPending) { $path += '.pending' }
     if ($Stage -eq 'after' -and -not (Test-Path -LiteralPath $path)) { return }
     if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing a redirected backup at $path." }
-    $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.iis-auditing.v1.$Id.$Stage")
+    $purpose = if ($Baseline) { 'configure' } else { 'iis-auditing' }
+    $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.$purpose.v1.$Id.$Stage")
     Add-Type -AssemblyName System.Security
     $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($path), $entropy, 'LocalMachine')
     $json = [Text.Encoding]::UTF8.GetString($bytes)
@@ -4356,6 +4345,9 @@ Configuration:
   ./WELA.ps1 configure-sacl -MigrateServiceAuditing     # Replace verified legacy service audit entries
 
 Local rollback:
+  ./WELA.ps1 configure      -Action Backup
+  ./WELA.ps1 configure      -Action ListBackups
+  ./WELA.ps1 configure      -Action Restore -Backup <ID>
   ./WELA.ps1 configure-iis  -Action ListBackups
   ./WELA.ps1 configure-iis  -Action Restore -Backup <ID>
   ./WELA.ps1 configure-sacl -Action ListBackups
@@ -4378,10 +4370,10 @@ Write-Host ""
 
 # A simple PowerShell script also binds positional parameters and collects unknown
 # options in $args. Do not silently treat a typo or misplaced switch as consent.
-if ($Cmd -notin 'configure-iis','configure-sacl') {
+if ($Cmd -notin 'configure','configure-iis','configure-sacl') {
     foreach ($option in 'Action','Backup','Control','IncludeNoisy','MigrateServiceAuditing') {
         if ($PSBoundParameters.ContainsKey($option)) {
-            Write-Host "[ERROR] -$option is a configuration option. Use configure-iis or configure-sacl -Help." -ForegroundColor Red
+            Write-Host "[ERROR] -$option is a configuration option. Use configure, configure-iis or configure-sacl -Help." -ForegroundColor Red
             exit 1
         }
     }
@@ -4428,31 +4420,12 @@ switch ($Cmd.ToLower()) {
         AuditFileSize
     }
 
-    "configure" {
-        if ($Help){
-            Write-Host "Configure Windows Event Log audit settings based on the YamatoSecurity baseline"
-            Write-Host ""
-            Write-Host "Usage: ./WELA.ps1 configure [-Auto]"
-            Write-Host ""
-            Write-Host "Options:"
-            Write-Host "  -Auto        Automatically configure without prompts"
-            Write-Host ""
-            Write-Host "Note: only the YamatoSecurity baseline is currently supported for 'configure'."
-            Write-Host ""
-            return
-        }
-        if (-not [string]::IsNullOrEmpty($Baseline) -and $Baseline -ne "YamatoSecurity") {
-            Write-Host "'configure' currently supports only the YamatoSecurity baseline, but '-Baseline $Baseline' was given." -ForegroundColor Red
-            Write-Host "Re-run with '-Baseline YamatoSecurity' (or omit -Baseline) if that is what you want."
-            break
-        }
-        ConfigureAuditSettings -Auto:$Auto -Debug:$Debug
-    }
-
-    { $_ -in 'audit-iis','audit-sacl','configure-iis','configure-sacl' } {
+    { $_ -in 'configure','audit-iis','audit-sacl','configure-iis','configure-sacl' } {
+        $isBaseline = $Cmd -eq 'configure'
         $isIis = $Cmd -in 'audit-iis','configure-iis'
         $readOnly = $Cmd -in 'audit-iis','audit-sacl'
         $validControls = @('AuditPolicy','Sacl')
+        if ($isBaseline) { $validControls = $WelaConfigControls }
         if ($isIis) { $validControls += 'W3cLogging' }
         if ($Help) {
             if ($readOnly) {
@@ -4468,14 +4441,21 @@ switch ($Cmd.ToLower()) {
                 }
                 return
             }
-            Write-Host "Usage: ./WELA.ps1 $Cmd [-Action Configure] [-Control <groups>] [-Auto]"
+            if ($isBaseline) {
+                Write-Host 'Usage: ./WELA.ps1 configure [-Action Configure] [-Baseline YamatoSecurity] [-Control <groups>] [-Auto]'
+                Write-Host '       ./WELA.ps1 configure -Action Backup [-Control <groups>]'
+            } else { Write-Host "Usage: ./WELA.ps1 $Cmd [-Action Configure] [-Control <groups>] [-Auto]" }
             Write-Host "       ./WELA.ps1 $Cmd -Action ListBackups"
             Write-Host "       ./WELA.ps1 $Cmd -Action Restore -Backup <ID> [-Control <groups>] [-Auto]"
             Write-Host ''
             Write-Host 'Configure is the default. WELA backs up changes on this computer. Use the exact ID from ListBackups.'
-            Write-Host "  -Control  Select groups for Configure or Restore (default: $($validControls -join ','))."
+            Write-Host "  -Control  Select setting groups (default: $($validControls -join ','))."
             Write-Host '  -Auto     Skip confirmation for Configure or Restore. Interactive Restore defaults to No.'
-            if ($isIis) {
+            if ($isBaseline) {
+                Write-Host 'Backup saves current baseline settings without applying them. It does not save event records.'
+                Write-Host 'Configure and Restore automatically back up changes. Restoring a manual snapshot replaces later edits.'
+                Write-Host 'Use 64-bit PowerShell as Administrator. Baseline changes can deny outgoing NTLM or restart Certificate Services.'
+            } elseif ($isIis) {
                 Write-Host 'Run audit-iis first. Configure enables File System and Registry success auditing, targeted SACLs'
                 Write-Host 'and IIS W3C request logging. It never installs features or changes the central logging mode.'
                 Write-Host 'Hosts without W3SVC are skipped. Check log capacity and query-string privacy.'
@@ -4492,7 +4472,7 @@ switch ($Cmd.ToLower()) {
             }
             return
         }
-        if ($args.Count -or $PSBoundParameters.ContainsKey('Baseline') -or $PSBoundParameters.ContainsKey('Debug') -or
+        if ($args.Count -or (-not $isBaseline -and $PSBoundParameters.ContainsKey('Baseline')) -or $PSBoundParameters.ContainsKey('Debug') -or
             ($Cmd -ne 'audit-sacl' -and $PSBoundParameters.ContainsKey('OutType')) -or
             ($Cmd -eq 'audit-sacl' -and $OutType -notin 'std','csv')) {
             Write-Host "[ERROR] Unexpected arguments for $Cmd. Use $Cmd -Help." -ForegroundColor Red
@@ -4500,11 +4480,18 @@ switch ($Cmd.ToLower()) {
         }
         if (-not $readOnly) {
             $saclOptions = $PSBoundParameters.ContainsKey('IncludeNoisy') -or $PSBoundParameters.ContainsKey('MigrateServiceAuditing')
-            if ($Action -notin 'Configure','ListBackups','Restore') {
-                Write-Host "[ERROR] Invalid -Action '$Action'. Use Configure, ListBackups or Restore." -ForegroundColor Red
+            $actions = @('Configure','ListBackups','Restore')
+            if ($isBaseline) { $actions += 'Backup' }
+            if ($Action -notin $actions) {
+                Write-Host "[ERROR] Invalid -Action '$Action'. Use $($actions -join ', ')." -ForegroundColor Red
                 exit 1
             }
-            $pattern = if ($isIis) { $WelaIisBackupPattern } else { $WelaSaclBackupPattern }
+            if ($isBaseline -and $PSBoundParameters.ContainsKey('Baseline') -and
+                ($Baseline -ne 'YamatoSecurity' -or $Action -notin 'Configure','Backup')) {
+                Write-Host '[ERROR] Only -Baseline YamatoSecurity is supported for Configure or Backup.' -ForegroundColor Red
+                exit 1
+            }
+            $pattern = if ($isBaseline) { $WelaConfigBackupPattern } elseif ($isIis) { $WelaIisBackupPattern } else { $WelaSaclBackupPattern }
             if ($Action -eq 'Restore' -and $Backup -cnotmatch $pattern) {
                 Write-Host "[ERROR] Restore requires -Backup with the exact ID from $Cmd -Action ListBackups." -ForegroundColor Red
                 exit 1
@@ -4515,6 +4502,10 @@ switch ($Cmd.ToLower()) {
             }
             if ($Action -eq 'ListBackups' -and ($PSBoundParameters.ContainsKey('Control') -or $PSBoundParameters.ContainsKey('Auto'))) {
                 Write-Host '[ERROR] -Control and -Auto are only used with Configure or Restore.' -ForegroundColor Red
+                exit 1
+            }
+            if ($Action -eq 'Backup' -and $PSBoundParameters.ContainsKey('Auto')) {
+                Write-Host '[ERROR] Backup already runs without confirmation. Omit -Auto.' -ForegroundColor Red
                 exit 1
             }
             # powershell -File passes "AuditPolicy,Sacl" as one string.
@@ -4544,6 +4535,10 @@ switch ($Cmd.ToLower()) {
             }
             if (-not (TestAdministrator)) { throw "'$Cmd' requires Administrator privileges." }
 
+            if ($isBaseline) {
+                ConfigureAuditSettings -Action $Action -Backup $Backup -Control $selected -Auto:$Auto
+                return
+            }
             # Neither check accepts an action from the caller or opens a backup.
             if ($Cmd -eq 'audit-sacl') { exit (Invoke-WelaSaclAuditing $OutType) }
             if ($Cmd -eq 'audit-iis') {
