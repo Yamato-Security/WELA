@@ -54,9 +54,18 @@
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-تطبيق إعدادات Australian Signals Directorate الموصى بها دون مطالبة تأكيد:
+يحفظ WELA الإعدادات تلقائيًا قبل تغييرها. لإنشاء نسخة احتياطية يدوية وعرض المعرّفات، شغّل الأمرين التاليين بصلاحيات المسؤول. لا تشمل النسخة سجلات الأحداث.
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+استعد الإعدادات على الجهاز نفسه بعد مراجعة التغييرات. قد تؤدي استعادة نسخة يدوية إلى استبدال تعديلات لاحقة.
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

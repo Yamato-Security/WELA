@@ -54,9 +54,18 @@ Yamato Security'nin önerilen ayarlarını uygulayın (ayarları değiştirmeden
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-Australian Signals Directorate'in önerilen ayarlarını onay istemi olmadan uygulayın:
+WELA, ayarları değiştirmeden önce otomatik olarak yedekler. Elle yedek almak ve yedek kimliklerini listelemek için şu komutları yönetici olarak çalıştırın. Olay kayıtları yedeğe dahil edilmez.
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+Ayarları aynı bilgisayarda geri yükleyin. Elle alınan yedeği geri yüklemek sonraki değişikliklerin üzerine yazabileceğinden önce önizlemeyi kontrol edin.
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

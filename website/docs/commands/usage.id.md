@@ -54,9 +54,18 @@ Terapkan pengaturan rekomendasi Yamato Security (dengan prompt konfirmasi sebelu
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-Terapkan pengaturan rekomendasi Australian Signals Directorate tanpa prompt konfirmasi:
+WELA mencadangkan pengaturan secara otomatis sebelum mengubahnya. Jalankan perintah ini sebagai administrator untuk membuat cadangan manual dan melihat daftar ID. Cadangan tidak berisi rekaman peristiwa.
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+Pulihkan pengaturan di komputer yang sama. Periksa pratinjau karena pemulihan cadangan manual dapat menimpa perubahan yang lebih baru.
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

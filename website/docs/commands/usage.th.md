@@ -54,9 +54,18 @@
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-ใช้การตั้งค่าที่แนะนำของ Australian Signals Directorate โดยไม่มีข้อความยืนยัน:
+WELA สำรองการตั้งค่าโดยอัตโนมัติก่อนแก้ไข เรียกใช้คำสั่งต่อไปนี้ในฐานะผู้ดูแลระบบเพื่อสำรองข้อมูลด้วยตนเองและดูรายการรหัสสำรอง ข้อมูลสำรองไม่รวมบันทึกเหตุการณ์
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+กู้คืนการตั้งค่าในคอมพิวเตอร์เครื่องเดิม ตรวจสอบรายละเอียดก่อนยืนยัน เนื่องจากการกู้คืนข้อมูลที่สำรองด้วยตนเองอาจเขียนทับการเปลี่ยนแปลงที่ทำภายหลัง
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

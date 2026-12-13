@@ -54,9 +54,18 @@ Die von Yamato Security empfohlenen Einstellungen anwenden (mit Bestätigungsauf
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-Die vom Australian Signals Directorate empfohlenen Einstellungen ohne Bestätigungsaufforderung anwenden:
+WELA sichert die Einstellungen vor Änderungen automatisch. Mit diesen Befehlen erstellen Sie als Administrator eine manuelle Sicherung und zeigen die IDs an. Ereigniseinträge sind nicht enthalten.
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+Stellen Sie die Einstellungen auf demselben Computer wieder her. Prüfen Sie die Vorschau, da eine manuelle Sicherung spätere Änderungen überschreiben kann.
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

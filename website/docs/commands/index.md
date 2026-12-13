@@ -13,9 +13,9 @@
 
 | Command | What it changes |
 | --- | --- |
-| [`configure`](usage.md#configure) | Recommended Windows logging settings and log sizes |
+| [`configure`](usage.md#configure) | Apply, back up or restore the Windows logging baseline |
 | [`configure-iis`](usage.md#configure-iis) | IIS request logging and related Windows audit settings |
 | [`configure-sacl`](usage.md#configure-sacl) | Object access audit policy and targeted file and registry audit entries |
 | [`update-rules`](usage.md#update-rules) | Local WELA rule configuration files |
 
-`configure-iis` and `configure-sacl` each manage their own local backups. Use `-Action ListBackups` to find an ID, then `-Action Restore -Backup <ID>` on the original computer. Use `-Help` after any command for its options.
+`configure`, `configure-iis` and `configure-sacl` each manage their own local backups. To take a manual baseline snapshot, use `.\WELA.ps1 configure -Action Backup`. Use `-Action ListBackups` to find an ID, then `-Action Restore -Backup <ID>` on the original computer. Use `-Help` after any command for its options.

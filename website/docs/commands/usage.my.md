@@ -54,9 +54,18 @@ Yamato Security ၏ အကြံပြုထားသော settings မျာ�
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-Australian Signals Directorate ၏ အကြံပြုထားသော settings များကို အတည်ပြုချက် prompt မပါဘဲ အသုံးချရန်-
+WELA သည် ဆက်တင်များ မပြောင်းမီ အလိုအလျောက် အရန်သိမ်းသည်။ ကိုယ်တိုင် အရန်သိမ်းပြီး အရန်မိတ္တူ ID များကို ကြည့်ရန် အောက်ပါ command များကို စီမံခန့်ခွဲသူအဖြစ် အသုံးပြုပါ။ အရန်မိတ္တူတွင် ဖြစ်ရပ်မှတ်တမ်းများ မပါဝင်ပါ။
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+မူလကွန်ပျူတာပေါ်တွင် ဆက်တင်များကို ပြန်လည်ရယူပါ။ ကိုယ်တိုင် အရန်သိမ်းထားသည့် မိတ္တူဖြင့် ပြန်လည်ရယူလျှင် နောက်ပိုင်း ပြောင်းလဲမှုများကို အစားထိုးနိုင်သောကြောင့် ကြိုတင်စစ်ဆေးပါ။
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

@@ -54,9 +54,18 @@
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-套用 Australian Signals Directorate 的建議設定，且不出現確認提示：
+WELA 會在變更設定前自動備份。以系統管理員身分執行下列命令，即可手動備份並列出備份 ID。備份不包含事件記錄。
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+請在原電腦上還原設定。還原手動備份可能會覆寫之後的變更，請先檢查預覽內容。
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

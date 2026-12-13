@@ -153,19 +153,54 @@ WindowsイベントログファイルサイズをYamatoSecurityの推奨設定�
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
-## configure 
+## configure
 `configure`コマンドは、推奨のWindowsイベントログ監査ポリシーとファイルサイズを設定します。
 
-#### `configure` command examples
-Yamato Securityの推奨設定を適用する（設定変更時に確認プロンプトを表示）:
-```
-./WELA.ps1 configure -Baseline YamatoSecurity
+### 現在の設定をバックアップする
+
+64ビット版PowerShellを管理者として起動します。次の2つのコマンドで、Windowsの設定を変更せずに、手動バックアップを作成して端末内のバックアップIDを一覧表示できます。
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
 
-Australian Signals Directorateの推奨設定を自動で適用する:
+`configure`で適用できるベースラインは`YamatoSecurity`のみです。推奨設定の確認と適用は別途、次のコマンドで行います。
+
+```powershell
+.\WELA.ps1 configure -Baseline YamatoSecurity
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+変更する項目を選ぶと、WELAは**最初の書き込み前に**変更対象の設定をまとめてバックアップし、内容を検証します。`-Auto`で確認を省略した場合も同様です。変更後は設定を読み直し、反映されていない場合はエラーを表示します。変更がない場合やすべての変更を取り消した場合、自動バックアップは作成されません。
+
+**適用前に影響を確認してください。** このベースラインでは`RestrictSendingNTLMTraffic`を`2`に設定し、[外部サーバーへのNTLM認証を拒否](https://learn.microsoft.com/ja-jp/windows/security/threat-protection/security-policy-settings/network-security-restrict-ntlm-outgoing-ntlm-traffic-to-remote-servers)するため、認証に失敗する場合があります。ローカル認証局の監査フィルターを変更すると、稼働中の証明書サービスを再起動します。`-Auto`の使用前にこれらの設定を確認してください。
+
+### ベースラインの設定を復元する
+
+設定を変更した端末で、`configure`が表示した`WELA-CONFIG-…`のIDを正確に入力します。復元予定の内容を確認し、復元する場合は`y`を入力します。Enterキーのみを押すと中止します。復元前にも自動でバックアップを作成して検証するため、復元を取り消すこともできます。
+
+```powershell
+$id = Read-Host 'WELA-CONFIGのバックアップIDを入力'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
+
+一部の設定だけを復元するには、`-Control`で対象グループを指定します。推奨設定を適用する場合や手動バックアップを作成する場合にも同じグループを指定できます。
+
+```powershell
+.\WELA.ps1 configure -Action Restore -Backup $id -Control EventLogs,AuditPolicy
+```
+
+| グループ | 対象の設定 |
+| --- | --- |
+| `EventLogs` | ログの最大サイズと、WELAが有効にするチャネルの有効・無効の状態 |
+| `Registry` | PowerShellのログ、コマンドラインの監査、NTLMポリシー、該当する端末のLDAP診断設定 |
+| `AuditPolicy` | ベースラインに含まれる34個の監査サブカテゴリの成功監査・失敗監査 |
+| `ADCS` | ローカル認証局がある場合、その認証局の`AuditFilter` |
+
+- **自動バックアップ**では、WELAが変更を試みた設定を復元します。その後の変更と競合する場合は書き込み前に中止します。グループポリシーなどを確認するか、影響のないグループだけを復元してください。処理が中断された場合は対話形式での確認が必要です。
+- **手動バックアップ**には、推奨値と一致する項目も含め、指定範囲に該当するすべての設定が保存されます。復元時にはその後の変更も上書きされるため、復元予定の内容を確認してください。
+- レジストリ値は元の型で復元し、元々存在しなかった値だけを削除します。キーや他の値は残します。バックアップにはイベントの記録は含まれません。ログの最大サイズを小さくする場合は、事前に必要なイベントをエクスポートしてください。
+- `%ProgramData%\WELA-Configure`内の`.before`ファイルと、対応する`.after`ファイルがある場合は両方を保存してください。バックアップはコンピューター単位のDPAPIで保護され、ディレクトリへのアクセスはAdministratorsとSYSTEMに限定されます。`configure-iis`と`configure-sacl`のバックアップは別管理です。監査ポリシーを復元する前に、他のコマンドと共通の設定を確認してください。
 
 ## update-rules
 #### `update-rules` command examples

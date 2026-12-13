@@ -54,9 +54,18 @@ Appliquer les paramètres recommandés par Yamato Security (avec une invite de c
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-Appliquer les paramètres recommandés par l'Australian Signals Directorate sans invite de confirmation :
+WELA sauvegarde automatiquement les paramètres avant toute modification. Exécutez ces commandes en tant qu’administrateur pour créer une sauvegarde manuelle et afficher les identifiants. Les événements sont exclus de la sauvegarde.
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+Restaurez les paramètres sur le même ordinateur. Vérifiez l’aperçu, car la restauration d’une sauvegarde manuelle peut écraser des modifications ultérieures.
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis
