@@ -137,7 +137,7 @@ WELAは新しい監査設定を検証してから、旧バージョンと完全�
 | ルール | 読むログ | 必要な設定 |
 | --- | --- | --- |
 | Hayabusa: *IIS Worker Reading ASP.NET Web Administration Page From WinSxS* (SigmaHQ #6747) | Security 4663 | ファイルシステムの成功監査と、WinSxSの`aspnet_webadmin`の`default.aspx`ファイルへのReadData監査エントリ(SACL) |
-| Hayabusa: *ASP.NET Auto-Generated Machine Key Registry Access* (SigmaHQ #6750) | Security 4663 | レジストリの成功監査と、ASP.NETの`AutoGenKeys`キーへの値の照会/サブキーの列挙の監査エントリ |
+| Hayabusa: *ASP.NET Auto-Generated Machine Key Registry Access* (SigmaHQ #6750) | Security 4663 | レジストリの成功監査と、ASP.NETの`AutoGenKeys`キー、およびユーザープロファイルを読み込むアプリケーションプールのプロファイル内のASP.NETキーへの値の照会/サブキーの列挙の監査エントリ |
 | Kumade `sigma-scan`のNemesIISルール | IIS W3Cログ | `date`、`time`、`cs-uri-stem`、`cs-uri-query`、`sc-status`、`time-taken`、`cs(User-Agent)`。ステータスと所要時間から調査の優先順位を決めます。コード実行の有無は別の証跡で確認します。 |
 | Kumade `sigma-scan`のIIS2Bleedルールと相関ルール | IIS W3Cログ | `date`、`time`、`c-ip`、`cs-uri-stem`、`sc-status`、`sc-substatus`、`sc-win32-status`と、すべてのリクエストの記録(相関ルールは同じクライアントからの404と、その後の206を組み合わせます) |
 | Kumade `sigma-scan`のCVE-2026-105519ルールと相関ルール | IIS W3Cログ | `date`、`time`、`c-ip`、`cs-uri-stem`、`cs-uri-query`、`sc-status`、`cs-username`。クエリは他の攻撃の兆候を除外するために使います。ユーザー名が `-` でも、アプリケーション側では認証済みの可能性があります。 |
@@ -150,6 +150,10 @@ WELAは新しい監査設定を検証してから、旧バージョンと完全�
 
 - `AuditPolicy`: レガシーのカテゴリ監査ポリシーがサブカテゴリ監査ポリシーを上書きしないように`SCENoApplyLegacyAuditPolicy=1`を設定し、*ファイルシステム*と*レジストリ*の**成功**監査を有効にします。失敗監査は変更しません。各サブカテゴリの変更直前に優先設定を再確認し、サブカテゴリの設定が優先されることを確認できなければ、以降のポリシー変更を中止します。
 - `Sacl`: **既存の**`AutoGenKeys`キー(とそのサブキー)と、WinSxSの`aspnet_webadmin`の`default.aspx`ファイルに、`Everyone`の成功監査エントリを1つ追加します。書き込むのはSACLだけなので、TrustedInstallerが所有するWinSxSのファイルでも、所有者、DACL、既存の監査エントリはそのまま残ります。存在しないキーやファイルは作成せず、IISがないホストには監査エントリを追加しません。`AutoGenKeys`はASP.NETがアプリケーションプールを初めて起動した後に作成されるため、最初のASP.NETアプリケーションが動いた後にもう一度実行してください。
+
+  [`loadUserProfile`](https://learn.microsoft.com/ja-jp/iis/configuration/system.applicationhost/applicationpools/add/processmodel/)が有効な場合、ASP.NETは`HKU\<アカウントのSID>\Software\Microsoft\ASP.NET\<バージョン>`にマシンキーを保存することがあります。従来のASP.NETのキーを確認する際は、**マネージド コードなし**（`managedRuntimeVersion`が空文字列）のプールを除外します。この設定のプールがアイドル状態でプロファイルが読み込まれていなくても、監査を妨げません。同じアカウントを.NET Frameworkのプールでも使用している場合は確認対象になります。カスタムアカウントや組み込みサービスアカウントを含め、SIDごとに1回だけ確認します。`HKLM`に以前のキーが残っていても、プロファイルを確認します。バージョン別のサブキーに`AutoGenKeyV4`などの値名があれば、既存の親キー`Software\Microsoft\ASP.NET`とそのサブキーを監査対象にします。マシンキーの値そのものは読み取りません。
+
+  WELAはハイブを読み込みません。既存のプロファイルが`[NOT LOADED]`と表示された場合は、対象プールのASP.NETページにアクセスし、プールが稼働している間にもう一度実行してください。設定済みの監査エントリはアンロード後も残ります。アカウントを特定できない場合やプロファイルを読み取れない場合は`[UNKNOWN]`と表示し、他の対象の確認を続けます。プロファイルがまだ作成されていない場合は、監査するキーもありません。
 - `W3cLogging`: `appcmd.exe`を使い、サイトの既定値(セントラルW3Cモードの場合はセントラルW3Cログ)と、独自のログ設定を持つサイトに不足しているフィールドを追加し、W3C形式でファイルに書き出すようにします。また、サーバーと、それを上書きしているアプリケーションに`dontLog=false`と`selectiveLogging=LogAll`を設定します。既存のフィールドの順序は変わりません。
 
 継承された有効な監査エントリも判定に含めます。条件付きのエントリだけでは全員を監査できると判断しません。レジストリの場合はキー自体とすべての階層のサブキーを監査できる必要があります。リクエストの記録については、サーバー側の設定後に各アプリケーションを再確認し、親の設定を継承している場合は個別の設定を追加しません。
@@ -186,7 +190,7 @@ $id = 'WELA-20261213-090000-0123456789ab'
 .\WELA.ps1 iis-auditing -IisAuditAction Restore -IisAuditBackup $id -IisAuditControl AuditPolicy,Sacl
 ```
 
-復元前に、選択した各項目の現在の値を、変更前と変更後の値に照らして確認します。元に戻っている項目はスキップします。どちらの値とも一致しない場合は、他の管理者やグループポリシーによる変更を確認してください。影響を受けていないグループだけを選んで復元することもできます。IISを復元したらサービスとサイトの動作を確認し、`Audit`で不足しているログ設定を再確認してください。
+復元前に、選択した各項目の現在の値を、変更前と変更後の値に照らして確認します。元に戻っている項目はスキップします。どちらの値とも一致しない場合は、他の管理者やグループポリシーによる変更を確認してください。影響を受けていないグループだけを選んで復元することもできます。コンピューター側の設定だけを復元する場合、ユーザープロファイルは確認しません。プロファイル内の監査エントリを復元するには、同じSIDのハイブが読み込まれ、元のASP.NET親キーが存在する必要があります。子キーの値がなくなっていても復元できます。対象プロファイルが未読み込みの場合は何も変更せずに終了します。対象プールのページにアクセスしてから再実行してください。AppCmdがIISを再起動するとプロファイルがアンロードされることがあるため、プロファイル内の監査エントリを先に復元します。IISを復元したらサービスとサイトの動作を確認し、`Audit`で不足しているログ設定を再確認してください。
 
 **復元できる範囲**は対象の設定に限られます。Webサイトのコンテンツ、イベントログ、グループポリシーオブジェクトは含みません。ローカルのAppCmdバックアップで保護できない共有構成や、対象のログ設定を外部ファイルに保存している環境では、IISの設定変更を拒否します。エラーが発生しても適用済みの変更は自動で元に戻りません。変更後の記録を保存する前に処理が中断した場合は、対話モードでWindowsの対象グループを選び、変更計画と一致する設定だけを復元してください。IISを手動で復元する場合は事前にIIS管理者が該当するAppCmdバックアップを確認してください。
 
@@ -211,6 +215,7 @@ Application request logging:
 - IISの**HTTPログ**の役割サービス(`HttpLoggingModule`)がインストールされていない、または有効になっていない。これがないとIISはサイトのログを一切書きません。`Install-WindowsFeature Web-Http-Logging`またはDISMの`IIS-HttpLogging`機能でインストールしてください。たとえば、GitHubのホステッドWindowsイメージにはこれが含まれていないIISが入っています。
 - 個別のアプリケーションで`HttpLoggingModule`が無効になっている。該当するアプリケーションの`system.webServer/modules`を確認してください。
 - W3Cのテキストログを書かないセントラル**バイナリ**ログ。`centralLogFileMode`を変更するとすべてのサイトのログの書き出し先が変わるため、意図して変更してください。
+- マシンキーをユーザープロファイルに保存しているアプリケーションプールのプロファイルが読み込まれていない。
 
 サーバー、サイト、アプリケーションの設定を確認します。[URL単位のログ設定](https://learn.microsoft.com/ja-jp/iis/configuration/system.webserver/httplogging/)は別途確認してください。各設定の書き込み前後に値を確認し、最後に選択したグループを再検証します。
 
@@ -223,7 +228,7 @@ Application request logging:
 
 IIS未インストール時、`Audit`と`Configure`の終了コードは`0`です。引数が無効な場合の終了コードは`1`です。
 
-Security 4663にはキーは記録されますが、どの値を読んだかは記録されません。また、Hayabusaのルールが対象とするのは`w3wp.exe`、`powershell.exe`、`pwsh.exe`、`reg.exe`だけです。これらの設定はイベントやログ行が記録されるための前提条件であり、ルールが実際に一致することを保証するものではありません。WinSxSのファイルの監査エントリはWindowsが.NETコンポーネントを更新したときに置き換えられることがあるため、更新後に`iis-auditing`をもう一度実行してください。
+**`[READY]`はログを記録する前提条件が整ったことを示します。** レジストリの読み取りを確認するには、Security 4663で`ObjectType`が`Key`であり、`AccessList`に`%%4432`（値の照会）または`%%4435`（サブキーの列挙）が含まれるかを確認します。レジストリキーは記録されますが、読み取った値の名前は記録されません。プロファイル内のキーでは、`ObjectName`が`\REGISTRY\USER\<SID>\Software\Microsoft\ASP.NET\4.0.30319.0`のようになります。`ObjectName`に`AutoGenKey`が含まれることを条件とするHayabusaルールは、このイベントに一致しません。検知を検証する際は、イベントのパスとプロセスも確認してください。WinSxSのファイルの監査エントリはWindowsが.NETコンポーネントを更新したときに置き換えられることがあるため、更新後に`iis-auditing`をもう一度実行してください。
 
 #### `iis-auditing` command examples
 不足している設定を確認する:

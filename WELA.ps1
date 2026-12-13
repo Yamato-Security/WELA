@@ -2705,15 +2705,174 @@ function Get-WelaIisWebAdminFiles {
     }
 }
 
-function Get-WelaIisSaclTargets {
-    $targets = @()
-    foreach ($path in @(Get-WelaIisAutoGenKeyPaths)) {
-        # KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS, success, inherited by subkeys (flags 0x40 | 0x02).
-        $targets += [pscustomobject]@{ Kind = 'Registry'; Display = "HKLM\$path"; NativeName = "MACHINE\$path"; NativeType = 4; Rule = '8a02565f-8de3-49f1-a0cf-9e10a797632e'; Mask = 9; Flags = 66; Rights = 'QueryValues, EnumerateSubKeys; this key and subkeys' }
+function New-WelaIisServerManager {
+    # Read effective pool settings (including applicationPoolDefaults) without
+    # dumping the applicationPools configuration or requesting any passwords.
+    if (-not ('Microsoft.Web.Administration.ServerManager' -as [type])) {
+        Add-Type -LiteralPath ([IO.Path]::Combine([Environment]::SystemDirectory, 'inetsrv', 'Microsoft.Web.Administration.dll')) -ErrorAction Stop
     }
-    foreach ($path in @(Get-WelaIisWebAdminFiles)) {
-        # FILE_READ_DATA, success (flag 0x40).
-        $targets += [pscustomobject]@{ Kind = 'FileSystem'; Display = $path; NativeName = $path; NativeType = 1; Rule = '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5'; Mask = 1; Flags = 64; Rights = 'ReadData' }
+    [Microsoft.Web.Administration.ServerManager]::new()
+}
+
+function Resolve-WelaIisAccountSid {
+    param([string]$Account)
+    if ($Account.StartsWith('.\')) { $Account = [Environment]::MachineName + $Account.Substring(1) }
+    ([Security.Principal.NTAccount]::new($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+
+function Get-WelaIisLoadedProfileSids {
+    # Exclude _Classes hives and non-SID mount points.
+    [Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -cmatch '\AS-1-(?:5|12-1)(?:-[0-9]+)+\z' }
+}
+
+function Test-WelaIisProfileLoaded {
+    param([string]$NativeName)
+    return (@(Get-WelaIisLoadedProfileSids) -ccontains ($NativeName -split '\\')[1])
+}
+
+function Test-WelaIisRegisteredProfile {
+    # A pool that has never created a profile has no existing hive to inspect.
+    param([string]$Sid)
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $base.OpenSubKey("SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid")
+        if (-not $key) { return $false }
+        $key.Close()
+        return $true
+    } finally { $base.Close() }
+}
+
+function Open-WelaIisProfileKey {
+    param([string]$Sid)
+    [Microsoft.Win32.Registry]::Users.OpenSubKey("$Sid\Software\Microsoft\ASP.NET")
+}
+
+function Test-WelaIisAutoGenValues {
+    # Read names only. AutoGenKeyFormat and AutoGenKeyCreationTime are metadata.
+    param($Key)
+    foreach ($version in $Key.GetSubKeyNames()) {
+        if ($version -notmatch '\Av?[0-9]+(?:\.[0-9]+){2,3}\z') { continue }
+        $child = $Key.OpenSubKey($version)
+        if (-not $child) { continue }
+        try {
+            if ($child.GetValueNames() -match '\AAutoGenKey(?:V[0-9]+)?\z') { return $true }
+        } finally { $child.Close() }
+    }
+    return $false
+}
+
+function Get-WelaIisProfileAutoGenKeys {
+    # Leave profile loading to IIS. Old machine-wide keys do not indicate
+    # whether a pool currently uses a profile, especially after a config change.
+    $loaded = @(Get-WelaIisLoadedProfileSids)
+    $seen = @{}
+    $manager = New-WelaIisServerManager
+    try {
+        foreach ($pool in $manager.ApplicationPools) {
+            $sid = $null
+            $account = "IIS APPPOOL\$($pool.Name)"
+            try {
+                # An empty effective runtime means No Managed Code. Skip it before
+                # deduplicating SIDs, since a classic ASP.NET pool can share the account.
+                if ($pool.ManagedRuntimeVersion -ceq '') { continue }
+                $model = $pool.ProcessModel
+                if ($null -eq $model.LoadUserProfile) { throw 'Missing profile setting.' }
+                if (-not $model.LoadUserProfile) { continue }
+                switch ([string]$model.IdentityType) {
+                    'ApplicationPoolIdentity' { $sid = Resolve-WelaIisAccountSid $account }
+                    'SpecificUser' {
+                        $account = $model.UserName
+                        $sid = Resolve-WelaIisAccountSid $account
+                    }
+                    'NetworkService' { $sid = 'S-1-5-20'; $account = 'NetworkService' }
+                    'LocalService'   { $sid = 'S-1-5-19'; $account = 'LocalService' }
+                    'LocalSystem'    { $sid = 'S-1-5-18'; $account = 'LocalSystem' }
+                    default { throw 'Unknown application pool identity type.' }
+                }
+                if (-not $sid) { throw 'Missing application pool identity.' }
+                if ($seen.ContainsKey($sid)) { continue }
+                $seen[$sid] = $true
+                if ($loaded -cnotcontains $sid) {
+                    if (Test-WelaIisRegisteredProfile $sid) {
+                        [pscustomobject]@{ Sid = $sid; Account = $account; Loaded = $false }
+                    }
+                    continue
+                }
+                $key = Open-WelaIisProfileKey $sid
+                if ($key) {
+                    try { $found = Test-WelaIisAutoGenValues $key } finally { $key.Close() }
+                    if ($found) {
+                        [pscustomobject]@{ Sid = $sid; Account = $account; Loaded = $true }
+                        continue
+                    }
+                }
+                # Do not mistake a hive unloaded during discovery for a missing key.
+                if (-not (Test-WelaIisProfileLoaded "USERS\$sid")) {
+                    [pscustomobject]@{ Sid = $sid; Account = $account; Loaded = $false }
+                }
+            } catch {
+                # One inaccessible profile must not hide the other targets.
+                [pscustomobject]@{ Sid = $sid; Account = $account; Problem = "Could not resolve the identity or inspect the profile of IIS pool '$($pool.Name)'. Check the pool account and registry permissions." }
+            }
+        }
+    } finally { $manager.Dispose() }
+}
+
+function Get-WelaIisSaclTargets {
+    param([string[]]$RestoreKeys)
+    $restore = $PSBoundParameters.ContainsKey('RestoreKeys')
+    $targets = @()
+    if (-not $restore -or @($RestoreKeys -like 'MACHINE\*').Count) {
+        foreach ($path in @(Get-WelaIisAutoGenKeyPaths)) {
+            # KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS, success, inherited by subkeys (flags 0x40 | 0x02).
+            $targets += [pscustomobject]@{ Kind = 'Registry'; Display = "HKLM\$path"; NativeName = "MACHINE\$path"; NativeType = 4; Rule = '8a02565f-8de3-49f1-a0cf-9e10a797632e'; Mask = 9; Flags = 66; Rights = 'QueryValues, EnumerateSubKeys; this key and subkeys'; Status = $null }
+        }
+    }
+    $profiles = @()
+    if ($restore) {
+        # Rebuild only the exact parent keys from live SIDs. An IIS pool or
+        # individual values may have disappeared since WELA set the parent SACL.
+        # Restore still checks the current ACL against the protected backup.
+        if (@($RestoreKeys -like 'USERS\*').Count) {
+            foreach ($sid in @(Get-WelaIisLoadedProfileSids)) {
+                if ($RestoreKeys -ccontains "USERS\$sid\Software\Microsoft\ASP.NET") {
+                    $profiles += [pscustomobject]@{ Sid = $sid; Account = $sid; Loaded = $true }
+                }
+            }
+        }
+    } else {
+        try { $profiles = @(Get-WelaIisProfileAutoGenKeys) }
+        catch { $profiles = @([pscustomobject]@{ Problem = 'Cannot list IIS pool profiles. Check access to the IIS management API and HKEY_USERS.' }) }
+    }
+    foreach ($entry in $profiles) {
+        $path = $null
+        $display = 'IIS application pool profiles'
+        $status = $null
+        $detail = $null
+        if ($entry.Sid) {
+            $path = "USERS\$($entry.Sid)\Software\Microsoft\ASP.NET"
+            $display = "HKU\$($entry.Sid)\Software\Microsoft\ASP.NET$(if ($entry.Account -ne $entry.Sid) { " ($($entry.Account))" })"
+        } elseif ($entry.Account) { $display = "IIS application pool profile ($($entry.Account))" }
+        # The read-only SACL inventory consumes Status and Detail directly.
+        if ($entry.Problem) {
+            $status = 'Unknown'
+            $detail = $entry.Problem
+        } elseif ($entry.Loaded -eq $false) {
+            $status = 'Offline'
+            $detail = "The user profile of $($entry.Account) is not loaded, so its audit entry cannot be read or added. Request a page from the application pool, then run iis-auditing again. An entry added earlier stays in the profile."
+        }
+        $targets += [pscustomobject]@{
+            Kind = 'Registry'; Display = $display; NativeName = $path; NativeType = 4
+            Rule = '8a02565f-8de3-49f1-a0cf-9e10a797632e'; Mask = 9; Flags = 66
+            Rights = 'QueryValues, EnumerateSubKeys; this key and subkeys'
+            Loaded = $entry.Loaded; Account = $entry.Account; Status = $status; Detail = $detail
+        }
+    }
+    if (-not $restore -or @($RestoreKeys -notmatch '^(MACHINE|USERS)\\').Count) {
+        foreach ($path in @(Get-WelaIisWebAdminFiles)) {
+            # FILE_READ_DATA, success (flag 0x40).
+            $targets += [pscustomobject]@{ Kind = 'FileSystem'; Display = $path; NativeName = $path; NativeType = 1; Rule = '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5'; Mask = 1; Flags = 64; Rights = 'ReadData'; Status = $null }
+        }
     }
     return $targets
 }
@@ -3000,14 +3159,20 @@ function Get-WelaIisAuditPolicyState {
 function Get-WelaIisSaclPlan {
     try { $targets = @(Get-WelaIisSaclTargets) } catch { return [pscustomobject]@{ Status = 'Unknown'; Targets = @(); Diagnostic = "$_" } }
     $rows = @(foreach ($target in $targets) {
-        $row = $target | Select-Object *, @{ n = 'Status'; e = { 'Unknown' } }, @{ n = 'Diagnostic'; e = { '' } }
+        $row = $target | Select-Object *, @{ n = 'Diagnostic'; e = { $_.Detail } }
+        if ($target.Status) {
+            if ($target.Status -eq 'Offline') { $row.Status = 'NotLoaded' }
+            $row
+            continue
+        }
+        $row.Status = 'Unknown'
         try {
             $row.Status = $(if (Test-WelaIisSaclCompliant @(Read-WelaIisSaclAces $target) $target) { 'AlreadyCompliant' } else { 'ChangeRequired' })
         } catch { $row.Diagnostic = "The SACL could not be read (run elevated; SeSecurityPrivilege is required): $_" }
         $row
     })
-    $status = if (@($rows | Where-Object { $_.Status -eq 'Unknown' }).Count) { 'Unknown' } else { 'Read' }
-    [pscustomobject]@{ Status = $status; Targets = $rows; Diagnostic = 'Missing keys and files are not created. AutoGenKeys exists only after ASP.NET has started an application pool.' }
+    $status = if (@($rows | Where-Object { $_.Status -in @('Unknown', 'NotLoaded') }).Count) { 'Unknown' } else { 'Read' }
+    [pscustomobject]@{ Status = $status; Targets = $rows; Diagnostic = 'Missing keys and files are not created. AutoGenKeys exists only after ASP.NET has started an application pool. A pool that loads its user profile keeps its keys in that profile, which can be checked only while IIS has it loaded.' }
 }
 
 function Get-WelaIisW3cPlan {
@@ -3062,9 +3227,9 @@ function Get-WelaIisRuleReadiness {
                 if (-not ($AuditPolicy.($rule.Needs) -band 1)) { $missing += "$(if ($rule.Needs -eq 'FileSystem') { 'File System' } else { 'Registry' }) success auditing" }
             }
             $targets = @($Sacl.Targets | Where-Object { $_.Rule -eq $rule.Id })
-            if ($Sacl.Status -eq 'Unknown' -and -not $targets.Count) { $missing += "SACL targets could not be listed: $($Sacl.Diagnostic)" }
+            if ($Sacl.Status -eq 'Unknown' -and -not @($Sacl.Targets).Count) { $missing += "SACL targets could not be listed: $($Sacl.Diagnostic)" }
             elseif (-not $targets.Count) { $state = 'NotApplicable'; $missing = @() }
-            foreach ($target in $targets) { if ($target.Status -ne 'AlreadyCompliant') { $missing += "Audit entry on $($target.Display)$(if ($target.Status -eq 'Unknown') { ' (unreadable)' })" } }
+            foreach ($target in $targets) { if ($target.Status -ne 'AlreadyCompliant') { $missing += "Audit entry on $($target.Display)$(switch ($target.Status) { 'Unknown' { ' (unreadable)' } 'NotLoaded' { ' (user profile not loaded)' } })" } }
         } else {
             if ($W3c.Status -eq 'NotInstalled') { $state = 'NotApplicable' }
             elseif ($W3c.Status -eq 'Unknown') { $missing += "IIS logging could not be read: $($W3c.Diagnostic)" }
@@ -3122,7 +3287,7 @@ function Write-WelaIisReport {
     if ($Plan.Sacl.Status -eq 'NotInstalled') { Write-WelaIisLine 'N/A' $Plan.Sacl.Diagnostic }
     elseif (-not @($Plan.Sacl.Targets).Count) { Write-WelaIisLine $(if ($Plan.Sacl.Status -eq 'Unknown') { 'UNKNOWN' } else { 'N/A' }) $(if ($Plan.Sacl.Status -eq 'Unknown') { $Plan.Sacl.Diagnostic } else { 'No ASP.NET AutoGenKeys key or aspnet_webadmin default.aspx exists on this host.' }) }
     foreach ($row in @($Plan.Sacl.Targets)) {
-        Write-WelaIisLine $(switch ($row.Status) { 'AlreadyCompliant' { 'OK' } 'ChangeRequired' { 'MISSING' } default { 'UNKNOWN' } }) "$($row.Display) ($($row.Rights))"
+        Write-WelaIisLine $(switch ($row.Status) { 'AlreadyCompliant' { 'OK' } 'ChangeRequired' { 'MISSING' } 'NotLoaded' { 'NOT LOADED' } default { 'UNKNOWN' } }) "$($row.Display) ($($row.Rights))"
         if ($row.Diagnostic) { Write-Host "      $($row.Diagnostic)" }
     }
     Write-Host ''
@@ -3150,6 +3315,9 @@ function Write-WelaIisReport {
     }
     Write-Host ''
     Write-Host 'Detection rules:'
+    if (@($Plan.Sacl.Targets | Where-Object { $_.NativeName -like 'USERS\*' }).Count) {
+        Write-Host '  Ready refers to logging prerequisites. Profile paths lack AutoGenKey, so rules requiring it in ObjectName miss these events.' -ForegroundColor DarkYellow
+    }
     foreach ($rule in @($Plan.Rules)) {
         Write-WelaIisLine $(switch ($rule.State) { 'Ready' { 'READY' } 'NotApplicable' { 'N/A' } default { 'MISSING' } }) "$($rule.Title) ($($rule.Source), $($rule.Cve))"
         # In Configure the settings are already listed above. Do not repeat every
@@ -3236,7 +3404,7 @@ function Set-WelaIisSacls {
     foreach ($row in @($sacl.Targets)) {
         if ($row.Status -eq 'AlreadyCompliant') { continue }
         if ($row.Status -ne 'ChangeRequired') {
-            if (-not $Describe) { Add-WelaIisResult $Results $row.Display 'Failed' $row.Diagnostic }
+            if (-not $Describe) { Add-WelaIisResult $Results $row.Display $(if ($row.Status -eq 'NotLoaded') { 'Blocked' } else { 'Failed' }) $row.Diagnostic }
             continue
         }
         if ($Describe) { "Add an Everyone success audit entry ($($row.Rights)) to $($row.Display)"; continue }
@@ -3419,7 +3587,19 @@ function New-WelaIisBackup {
         }
     }
     if ($Control -contains 'Sacl') {
-        foreach ($target in @($Plan.Sacl.Targets | Where-Object Status -eq 'ChangeRequired')) {
+        $changes = @($Plan.Sacl.Targets | Where-Object Status -eq 'ChangeRequired')
+        $profileChanges = @($changes | Where-Object NativeName -like 'USERS\*')
+        if ($profileChanges.Count) {
+            # A pool can change accounts while the operator reviews the plan.
+            # Recheck all selected profiles once, before making any changes.
+            $active = @(Get-WelaIisProfileAutoGenKeys | Where-Object Loaded -eq $true | ForEach-Object Sid)
+            foreach ($target in $profileChanges) {
+                if ($active -cnotcontains ($target.NativeName -split '\\')[1]) {
+                    throw "Cannot confirm the planned IIS profile target $($target.Display). Run Audit again."
+                }
+            }
+        }
+        foreach ($target in $changes) {
             $change = Get-WelaIisSaclChange $target
             if ($change.Before -cne $change.After) {
                 $items += [pscustomobject]@{ Group = 'Sacl'; Key = $target.NativeName; Before = $change.Before; After = $change.After }
@@ -3510,13 +3690,20 @@ function Restore-WelaIisBackup {
         if (@($items | Where-Object Group -eq 'Sacl').Count) {
             $privilege = Enable-WelaPrivilege -Privileges @('SeSecurityPrivilege')
             if (-not $privilege['SeSecurityPrivilege']) { throw 'SeSecurityPrivilege is required to restore the audit entries.' }
-            $targets = @(Get-WelaIisSaclTargets)
+            $targets = @(Get-WelaIisSaclTargets -RestoreKeys @($items | Where-Object Group -eq 'Sacl' | ForEach-Object Key))
         }
-        # Restore policy precedence last. Check every selected item before changing any.
+        # Restore IIS first and policy precedence last. Audit entries in application pool
+        # profiles go before IIS: AppCmd restarts IIS, which unloads those profiles. Check every
+        # selected item before changing any.
         [array]::Reverse($items)
+        $items = @(@($items | Where-Object { $_.Group -eq 'Sacl' -and $_.Key -like 'USERS\*' }) +
+            @($items | Where-Object { $_.Group -ne 'Sacl' -or $_.Key -notlike 'USERS\*' }))
         $pending = @(foreach ($item in $items) {
             if ($item.Group -eq 'Sacl') {
                 $match = @($targets | Where-Object NativeName -CEQ $item.Key)
+                if ($item.Key -like 'USERS\*' -and ($match.Count -ne 1 -or $match[0].Loaded -eq $false)) {
+                    throw "The user profile that holds $($item.Key) is not loaded or the backup target is invalid. Request a page from its application pool so that IIS loads the profile, then run Restore again. To restore the other groups first, use -IisAuditControl."
+                }
                 if ($match.Count -ne 1) { throw "Missing or ambiguous audit target: $($item.Key)" }
                 $item | Add-Member -NotePropertyName Target -NotePropertyValue $match[0]
             } elseif ($item.Group -eq 'W3cLogging') {
@@ -3572,7 +3759,14 @@ function Restore-WelaIisBackup {
             Write-Host "[OK] Restored $($item.Key)" -ForegroundColor Green
         }
         foreach ($item in $items) {
-            if (Test-WelaIisRestoreRequired $item $Id) { throw "Final verification failed for $($item.Key)." }
+            # An application pool profile can unload when AppCmd restarts IIS. Its audit entry
+            # was verified before that.
+            try { $required = Test-WelaIisRestoreRequired $item $Id }
+            catch {
+                if ($item.Key -like 'USERS\*' -and -not (Test-WelaIisProfileLoaded $item.Key)) { continue }
+                throw
+            }
+            if ($required) { throw "Final verification failed for $($item.Key)." }
         }
         Write-Host '[OK] Verified the selected settings against the backup.' -ForegroundColor Green
         return $true
@@ -3935,6 +4129,8 @@ switch ($Cmd.ToLower()) {
             Write-Host "(CVE-2026-145705) detections need on an IIS server:"
             Write-Host "  - Hayabusa Security 4663 rules: File System and Registry success auditing, plus audit"
             Write-Host "    entries (SACLs) on the ASP.NET AutoGenKeys keys and the WinSxS aspnet_webadmin default.aspx files."
+            Write-Host "    An application pool that loads its user profile keeps its keys in that profile, so the entry"
+            Write-Host "    also goes on Software\Microsoft\ASP.NET in the loaded pool account profile if keys are present."
             Write-Host "  - Kumade sigma-scan rules for NemesIIS, IIS2Bleed and the IIS access bypass (CVE-2026-105519):"
             Write-Host "    IIS W3C log fields (date, time, c-ip, cs-method, cs-uri-stem, cs-uri-query, cs-username,"
             Write-Host "    cs(User-Agent), sc-status, sc-substatus, sc-win32-status, time-taken) and logging of every request."
