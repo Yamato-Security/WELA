@@ -35,6 +35,7 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
     Assert (@($sizes | Where-Object Desired -eq '134217728').Count -eq 22) 'All other log sizes preserved.'
     Refused { Assert-WelaBaselineValue $sizes[0] '1048577' } 'Invalid Size'
     Refused { Assert-WelaBaselineValue $sizes[0] '1' } 'Invalid Size'
+    Assert-WelaBaselineValue $sizes[0] '1052672'
     $t = $all | Where-Object Name -eq 'AuditFilter'
     Refused { Assert-WelaBaselineValue $t 'Other:5' } 'Invalid Value'
     Refused { Assert-WelaBaselineValue $t 'DWord:1/anything' } 'Invalid Value'
@@ -56,7 +57,9 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
     Set-WelaBaselineValue $sizes[0] '1048576'
     Assert ($calls[4] -eq "wevtutil.exe sl $($enabled.Name) /e:false" -and $calls[5] -eq 'wevtutil.exe sl Security /ms:1048576') 'Use exact log settings.'
     Refused { Set-WelaBaselineValue $enabled 'default' } 'Invalid Enabled'
-    Assert ($calls.Count -eq 6) 'No native calls with invalid inputs.'
+    Set-WelaBaselineValue $sizes[0] '1052672'
+    Assert ($calls[6] -eq 'wevtutil.exe sl Security /ms:1052672') 'Restore a native size including the log header without rounding.'
+    Assert ($calls.Count -eq 7) 'No native calls with invalid inputs.'
 }
 
 & {

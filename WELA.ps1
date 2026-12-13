@@ -1573,7 +1573,11 @@ function Assert-WelaBaselineValue {
             if ($Value -cmatch '\AQWord:(-?\d+)\z') { $null = [long]$Matches[1]; return }
         }
         'Policy' { if ($Value -cmatch '\A[0-3]\z') { return } }
-        'Size' { if ($Value -cmatch '\A[0-9]+\z' -and [long]$Value -ge 1MB -and [long]$Value % 64KB -eq 0) { return } }
+        'Size' {
+            # Many built-in channels report a 4 KiB header in addition to
+            # the 64 KiB chunks (e.g. 1052672). Preserve the exact byte count.
+            if ($Value -cmatch '\A[0-9]+\z' -and [long]$Value -ge 1MB -and ([long]$Value % 64KB) -in 0,4KB) { return }
+        }
         'Enabled' { if ($Value -cin 'True','False') { return } }
     }
     throw "Invalid $($Target.Kind) setting for $($Target.Label)."

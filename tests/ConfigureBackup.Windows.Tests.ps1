@@ -43,22 +43,6 @@ function Get-FixtureKey {
 }
 
 $original = Capture-Settings
-foreach ($target in (Get-WelaBaselineLogTargets | Where-Object Kind -eq Size)) {
-    $savedSize = $original[$target.Key]
-    if ($null -eq $savedSize -or ([long]$savedSize -ge 1MB -and [long]$savedSize % 64KB -eq 0)) { continue }
-    Write-Host "Checking native channel size for $($target.Name): $savedSize bytes."
-    $config = [Diagnostics.Eventing.Reader.EventLogConfiguration]::new($target.Name)
-    try {
-        $config.MaximumSizeInBytes = [long]$savedSize
-        $config.SaveChanges()
-        Write-Host "EventLogConfiguration reported $(Get-WelaBaselineValue $target) bytes after save."
-    } catch { Write-Host "EventLogConfiguration refused the original value: $_" }
-    finally { $config.Dispose() }
-    try {
-        Invoke-WelaBaselineTool wevtutil.exe @('sl', $target.Name, "/ms:$savedSize")
-        Write-Host "wevtutil reported $(Get-WelaBaselineValue $target) bytes after save."
-    } catch { Write-Host "wevtutil refused the original value: $_" }
-}
 $first = Backup-ID (Run-Config $current @('-Action','Backup'))
 Assert-Same $original
 Assert ($original.Count -ge 65) "Unexpected number of installed settings: $($original.Count)."
