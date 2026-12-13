@@ -6,6 +6,10 @@
 
 - `configure`に変更前の自動バックアップと、`-Action Backup`による手動バックアップ、`-Action ListBackups`による一覧表示、`-Action Restore -Backup <ID>`による復元機能を追加した。元の端末でイベントログ、レジストリ、監査ポリシー、AD CSの設定をまとめて復元するか、対象を選んで復元できる。 (#520) (@YamatoSecurity)
 
+**バグ修正:**
+
+- `configure`が送信NTLMトラフィック（`RestrictSendingNTLMTraffic`）を`2`（すべて拒否）に設定しており、リモートサーバーへのNTLM認証がブロックされていた。`1`（すべて監査）を設定するように修正した。すべて拒否は意図的なポリシーの場合もあるため、既存の`2`は対話モードで確認した場合にのみ変更する。`-Auto`ではそのまま残し、監査に切り替えるコマンドを表示する。 (#521) (@YamatoSecurity)
+
 ## 3.0.0 [2026/12/13] - IIS Armageddon リリース
 
 **改善:**

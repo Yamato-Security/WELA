@@ -60,6 +60,15 @@ $collision = $false
 try { Write-WelaProtectedBackupFile $first before @{} -Baseline } catch { $collision = $true }
 Assert ($collision -and (Read-WelaProtectedBackupFile $first before -Baseline).Id -eq $first) 'Backups are immutable.'
 
+# Policy editors can set a limit that is neither a whole EVTX chunk nor
+# a chunk plus a header. Check the value returned by Windows before using it.
+Invoke-WelaBaselineTool wevtutil.exe @('sl','Application','/ms:102400000')
+$unusualSize = (Get-WinEvent -ListLog Application -ErrorAction Stop).MaximumSizeInBytes
+Assert ($unusualSize -eq 102400000) 'Windows accepted the 100,000 KiB Application log setting.'
+$customId = Backup-ID (Run-Config $other @('-Action','Backup','-Control','EventLogs'))
+$custom = Read-WelaProtectedBackupFile $customId before -Baseline
+Assert (($custom.Items | Where-Object Key -eq 'Size|Application').Before -ceq '102400000') 'Manual backup preserves the custom log limit.'
+
 # Only the literal '*' value may change. A second value must survive even
 # when the wildcard was absent at the time of the backup.
 $reg = Get-FixtureKey
@@ -76,6 +85,7 @@ $run = Run-Config $current @('-Baseline','YamatoSecurity','-Auto')
 $automatic = Backup-ID $run
 Assert ($run -match 'Configure completed') 'All writes verified.'
 $after = Capture-Settings
+Assert ($after['Size|Application'] -ceq '134217728') 'Configuration resizes the non-aligned Application log.'
 Assert ($after['Value|SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames|*'] -ceq 'String:*') 'Literal module wildcard was configured.'
 $view = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry32')
 try {
@@ -127,6 +137,7 @@ $null = Run-Config $current @('-Action','Restore','-Backup',$undo,'-Auto')
 Assert-Same $after
 $null = Run-Config $other $restore
 Assert-Same $before
+Assert ((Get-WinEvent -ListLog Application).MaximumSizeInBytes -eq 102400000) 'Automatic backup restores the custom limit exactly.'
 Assert ((Run-Config $current $restore) -match 'Nothing to restore') 'Repeated restore is a no-op.'
 $null = Run-Config $current @('-Action','Restore','-Backup',$manual,'-Auto')
 Assert-Same $prior
@@ -135,6 +146,30 @@ try {
     Assert ($reg.GetValueNames() -notcontains '*' -and $reg.GetValue('WelaSibling') -eq 'unchanged') 'Absent value and neighboring module preserved.'
     $reg.DeleteValue('WelaSibling')
 } finally { $reg.Dispose() }
+# A foreign registry type is left intact in the middle of an otherwise
+# applicable group, including when restoring a partial backup.
+$module = Get-WelaBaselineTargets Registry | Where-Object Name -eq 'EnableModuleLogging'
+Set-WelaBaselineValue $module 'DWord:0'
+$reg = Get-FixtureKey
+try {
+    $reg.SetValue('*',[string[]]@('Example','Other'),'MultiString')
+    $testBackup = Run-Config $current @('-Action','Backup','-Control','Registry')
+    $limited = Backup-ID $testBackup
+    Assert ($testBackup -match 'Unsupported MultiString') 'Backup names the skipped registry type.'
+    $partialData = Read-WelaProtectedBackupFile $limited before -Baseline
+    Assert ($partialData.Omitted -eq 1 -and $partialData.Items.Key -notcontains 'Value|SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames|*') 'Snapshot excludes the unsupported value.'
+    Assert ((Run-Config $other @('-Action','ListBackups')).Contains("$limited (Snapshot, 1 skipped")) 'ListBackups identifies the partial snapshot.'
+    $partialRun = Run-Config $other @('-Control','Registry','-Auto')
+    $rollback = Backup-ID $partialRun
+    Assert ($partialRun -match 'Unsupported MultiString') 'An unsupported value does not block unrelated writes.'
+    Assert ((Get-WelaBaselineValue $module) -ceq 'DWord:1') 'Supported settings are still applied.'
+    Assert ($reg.GetValueKind('*') -eq 'MultiString' -and ($reg.GetValue('*') -join ',') -ceq 'Example,Other') 'Configuration preserves unrelated data and type.'
+    $null = Run-Config $current @('-Action','Restore','-Backup',$rollback,'-Auto')
+    Assert ((Get-WelaBaselineValue $module) -ceq 'DWord:0') 'Supported settings can still be restored.'
+    Assert ($reg.GetValueKind('*') -eq 'MultiString' -and ($reg.GetValue('*') -join ',') -ceq 'Example,Other') 'Rollback leaves skipped data untouched.'
+} finally {
+    try { $reg.DeleteValue('*',$false) } finally { $reg.Dispose() }
+}
 $null = Run-Config $other @('-Action','Restore','-Backup',$first,'-Auto')
 Assert-Same $original
 Write-Host "PASS: $script:count native configure backup assertions. $($original.Count) settings checked, $($receipt.Started.Count) changed."

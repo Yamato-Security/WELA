@@ -156,6 +156,24 @@ Check the Windows event log file size with Yamato Security's recommendations and
 ## configure
 The `configure` command sets the recommended Windows event log audit policy and file size.
 
+Outgoing NTLM traffic (`RestrictSendingNTLMTraffic`) is set to `1` (**Audit all**). Windows then
+logs NTLM authentication to remote servers in `Microsoft-Windows-NTLM/Operational` without
+blocking it. WELA 3.0.0 and earlier set this value to `2` (**Deny all**) by mistake, which blocks
+NTLM authentication to remote servers. Because Deny all can also be an intentional policy,
+`configure` doesn't replace an existing `2` on its own: `-Auto` keeps it and prints the command to
+change it, and an interactive run asks first, defaulting to No. To return a host that an earlier
+WELA version configured to auditing, run:
+
+```powershell
+Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' -Name RestrictSendingNTLMTraffic -Value 1 -Type DWord
+```
+
+Incoming NTLM auditing (`AuditReceivingNTLMTraffic`) is set to `2` (**Enable auditing for all accounts**).
+
+WELA checks the outgoing NTLM setting again before writing. If it has changed, review
+Group Policy and run the command again. An outgoing NTLM read, write or verification
+failure returns exit code `1`. The `configure` command rejects `-WhatIf` before any changes.
+
 ### Back up the current settings
 
 Open an elevated 64-bit PowerShell session. The first two commands save a manual snapshot and list local backup IDs. They leave the Windows settings unchanged.
@@ -173,7 +191,7 @@ Only `YamatoSecurity` is supported by `configure`. To review and apply the recom
 
 WELA asks about each proposed change. After you choose, it saves and verifies one backup **before the first write**. This also happens with `-Auto`, which skips confirmation. WELA checks the resulting state and reports an error if a setting fails to apply. An unchanged or cancelled run creates no automatic backup.
 
-**Check the impact first.** The baseline sets `RestrictSendingNTLMTraffic` to `2` ([deny outbound NTLM](https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/network-security-restrict-ntlm-outgoing-ntlm-traffic-to-remote-servers)). This can interrupt authentication. Changing the local CA audit filter restarts Certificate Services if it is running. Review these settings before using `-Auto`.
+**Check the impact first.** Changing the local CA audit filter restarts Certificate Services if it is running. Check this before using `-Auto`.
 
 ### Restore the baseline settings
 
@@ -198,7 +216,9 @@ For a partial restore, select groups with `-Control`. The same groups are availa
 | `ADCS` | The active local certification authority's `AuditFilter`, where applicable |
 
 - **Automatic backups** cover the changes WELA attempted. Conflicting later changes block the selected restore before any writes. Check for policy changes or restore unaffected groups separately. Interrupted runs require interactive review.
-- **Manual snapshots** capture all applicable settings in scope, including settings already at the recommended values. Restoring one can overwrite subsequent edits. Review the preview before confirming.
+- **Manual snapshots** capture settings WELA can read and restore, including settings already at the recommended values. Restoring one can overwrite subsequent edits. Review the preview before confirming.
+- WELA leaves unsupported registry types untouched. It lists skipped settings during the run and shows the count in `-Action ListBackups`. If a setting cannot be read, WELA finishes the remaining work and returns exit code `1`. Restore checks the entire selection before writing.
+- WELA saves log size limits in bytes. When restoring an automatic backup, it checks the current setting against the value written by that run, even if the recommended value has since changed.
 - WELA restores original registry value types and removes only values originally absent. It keeps registry keys and unrelated values. Export important events separately before reducing a log's size. This backup does not contain event records.
 - Keep the original `.before` file and any matching `.after` receipt in `%ProgramData%\WELA-Configure`. WELA uses machine-scoped DPAPI and limits directory access to Administrators and SYSTEM. `configure-iis` and `configure-sacl` have separate backups. Review controls shared between commands before rolling back a policy.
 

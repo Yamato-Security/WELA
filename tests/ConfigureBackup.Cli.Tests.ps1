@@ -28,6 +28,8 @@ Check @('configure','-Action','Restore','-Backup','..\WELA-CONFIG-20261213-01000
 Check @('configure-sacl','-Action','Restore','-Backup','WELA-CONFIG-20261213-010000-abcdef012345') 'Restore requires'
 Check @('configure-iis','-Action','Backup') 'Invalid -Action'
 Check @('configure','-WhatIf') 'Unexpected arguments'
+Check @('configure','-Auto','-WhatIf') 'Unexpected arguments'
+Check @('configure','-WhatIf','-Auto') 'Unexpected arguments'
 Check @('configure','-Debug') 'Unexpected arguments'
 $global:LASTEXITCODE = 0
 Write-Host "PASS: $count configure CLI assertions."

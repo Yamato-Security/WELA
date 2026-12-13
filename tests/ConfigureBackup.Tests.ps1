@@ -34,8 +34,10 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
     $sizes = @($all | Where-Object Kind -eq Size)
     Assert (@($sizes | Where-Object Desired -eq '1073741824').Count -eq 3) 'The three large log sizes did not change.'
     Assert (@($sizes | Where-Object Desired -eq '134217728').Count -eq 22) 'All other log sizes preserved.'
-    Refused { Assert-WelaBaselineValue $sizes[0] '1048577' } 'Invalid Size'
-    Refused { Assert-WelaBaselineValue $sizes[0] '1' } 'Invalid Size'
+    foreach ($invalid in @('0','-1',' 1048576','1.5','1048576 /e:true','9223372036854775808')) {
+        Refused { Assert-WelaBaselineValue $sizes[0] $invalid } 'Invalid Size'
+    }
+    Assert-WelaBaselineValue $sizes[0] '102400000'
     Assert-WelaBaselineValue $sizes[0] '1052672'
     $t = $all | Where-Object Name -eq 'AuditFilter'
     Refused { Assert-WelaBaselineValue $t 'Other:5' } 'Invalid Value'
@@ -60,7 +62,29 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
     Refused { Set-WelaBaselineValue $enabled 'default' } 'Invalid Enabled'
     Set-WelaBaselineValue $sizes[0] '1052672'
     Assert ($calls[6] -eq 'wevtutil.exe sl Security /ms:1052672') 'Restore a native size including the log header without rounding.'
-    Assert ($calls.Count -eq 7) 'No native calls with invalid inputs.'
+    Set-WelaBaselineValue $sizes[0] '102400000'
+    Assert ($calls[7] -eq 'wevtutil.exe sl Security /ms:102400000') 'Preserve the actual byte count for a non-aligned channel.'
+    Assert ($calls.Count -eq 8) 'No native calls with invalid inputs.'
+}
+
+& {
+    # A partial registry snapshot must remain usable if the same domain
+    # probes are still unavailable. A recorded role is always checked.
+    function Get-WelaDomainNtlmState { @{ Applicable=$true; Readable=$false } }
+    function Test-Path { throw 'Cannot query NTDS' }
+    function Get-WelaBaselineCA { throw 'Cannot query CA' }
+    function Get-WelaBaselineValue($Target) { 'Absent' }
+    $omissions = @{ Unsupported=0; Failed=0 }
+    $plan = @(Get-WelaBaselinePlan Registry,ADCS -Snapshot -Omissions $omissions 6>$null)
+    Assert ($plan.Count -eq 6 -and $omissions.Failed -eq 3) 'Each unreadable role is counted and unrelated registry settings remain available.'
+    $row = [pscustomobject]@{ Group='Registry'; Before='DWord:0'; Key=$plan[0].Target.Key }
+    function Read-WelaProtectedBackupFile { [pscustomobject]@{ Id='test'; Kind='Snapshot'; Items=@($row) } }
+    $rollback = @(Get-WelaBaselineRestorePlan test Registry 6>$null)
+    Assert ($rollback.Count -eq 1 -and $rollback[0].Target.Key -ceq $row.Key) 'A skipped role cannot block unrelated registry restore.'
+    $row.Key = 'Value|SYSTEM\CurrentControlSet\Services\Netlogon\Parameters|AuditNTLMInDomain'
+    Refused { Get-WelaBaselineRestorePlan test Registry } 'Cannot read the domain NTLM policy'
+    $row.Key = 'Value|SYSTEM\CurrentControlSet\Services\NTDS\Diagnostics|15 Field Engineering'
+    Refused { Get-WelaBaselineRestorePlan test Registry } 'Cannot check the NTDS role'
 }
 
 & {
@@ -135,7 +159,11 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
         if ($state.BlockCA -and $Control -contains 'ADCS') { throw 'Cannot query unavailable CA' }
         $targets | Where-Object { $Control -contains $_.Group }
     }
-    function Get-WelaBaselineValue($Target) { $state.Settings[$Target.Key] }
+    function Get-WelaBaselineValue($Target) {
+        if ($state.Unsupported -eq $Target.Key) { throw [NotSupportedException]::new('Unsupported MultiString value.') }
+        if ($state.Unreadable -eq $Target.Key) { throw 'Access denied.' }
+        $state.Settings[$Target.Key]
+    }
     function Set-WelaBaselineValue($Target,$Value) {
         if (-not $disk.ContainsKey("$($state.Last).before")) { throw 'Missing original' }
         $state.Writes += $Target.Key
@@ -157,6 +185,7 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
         $state.Reply
     }
     function Reset-HostFixture {
+        $state.Unsupported=''; $state.Unreadable=''
         $state.Settings = @{ $size.Key='2097152'; $flag.Key='False'; $reg.Key='Absent'; $audit.Key='2'; $ca.Key='DWord:0' }
         $state.Writes=@(); $state.Saves=0; $state.FailSave=''; $state.FailWrite=''; $state.Silent=''; $state.Mutate=$false; $state.Reply=''; $state.BlockCA=$false
     }
@@ -203,6 +232,41 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
     $state.Settings[$flag.Key]=$null
     ConfigureAuditSettings -Control EventLogs -Auto 6>$null
     Assert (-not $state.Writes.Count -and -not $state.Saves) 'Larger logs and absent channels are untouched.'
+    Reset-HostFixture
+    $state.Settings[$size.Key]='102400000'
+    ConfigureAuditSettings -Action Backup 6>$null
+    $manual = Read-WelaProtectedBackupFile $state.Last before -Baseline
+    Assert ($manual.Items[0].Before -ceq '102400000') 'A non-aligned size cannot block a manual snapshot.'
+    ConfigureAuditSettings -Auto 6>$null
+    $automatic = $state.Last
+    Assert ($state.Writes.Count -eq 5) 'A non-aligned size cannot block configuration.'
+    $previous = $size.Desired
+    $size.Desired = '2147483648'
+    $state.Settings[$size.Key] = $size.Desired
+    Refused { ConfigureAuditSettings Restore $automatic -Auto } 'later change'
+    Assert ($state.Writes.Count -eq 5) 'A later recommendation cannot authorize overwriting a conflicting live setting.'
+    $state.Settings[$size.Key] = $previous
+    ConfigureAuditSettings Restore $automatic -Auto 6>$null
+    Assert ($state.Settings[$size.Key] -ceq '102400000') 'Rollback uses the value written by the original release.'
+    $size.Desired = $previous
+    Reset-HostFixture
+    $state.Unsupported = $reg.Key
+    ConfigureAuditSettings -Action Backup 6>$null
+    $supported = Read-WelaProtectedBackupFile $state.Last before -Baseline
+    Assert ($supported.Items.Count -eq 4 -and $supported.Omitted -eq 1 -and $supported.Items.Key -notcontains $reg.Key) 'A snapshot lists omissions without inventing original registry data.'
+    ConfigureAuditSettings -Auto 6>$null
+    Assert ($state.Writes.Count -eq 4 -and $state.Writes -notcontains $reg.Key) 'A value with an unsupported registry type is never modified.'
+    ConfigureAuditSettings Restore $state.Last -Auto 6>$null
+    Assert ($state.Writes.Count -eq 8 -and $state.Writes -notcontains $reg.Key) 'Only supported settings are restored.'
+    Reset-HostFixture
+    $state.Unreadable = $audit.Key
+    Refused { ConfigureAuditSettings -Action Backup } 'Backup incomplete'
+    Assert ($state.Saves -eq 1 -and $state.Writes.Count -eq 0) 'Unreadable input is reported after saving all accessible settings.'
+    Refused { ConfigureAuditSettings -Auto } 'Configure incomplete'
+    Assert ($state.Writes.Count -eq 4 -and $state.Writes -notcontains $audit.Key) 'Other targets complete and the caller sees the read failure.'
+    $state.Unreadable = $reg.Key
+    Refused { ConfigureAuditSettings Restore $state.Last -Auto } 'Access denied'
+    Assert ($state.Writes.Count -eq 4) 'A newly unreadable target still blocks a restore before any writes.'
     Reset-HostFixture
     $state.FailSave='before'
     Refused { ConfigureAuditSettings -Auto } 'Disk full'

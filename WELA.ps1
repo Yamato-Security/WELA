@@ -1335,6 +1335,36 @@ function Get-WelaDomainNtlmState {
     return $state
 }
 
+function Confirm-WelaOutgoingNtlmAudit {
+    # This decision is about one observed state. The writer must check the
+    # same state again immediately before applying the operator's decision.
+    param([string]$Current, [switch]$Auto)
+    switch -CaseSensitive ($Current) {
+        'Absent'  { $description = 'Not configured (Allow all)' }
+        'DWord:0' { $description = 'Allow all (0)' }
+        'DWord:1' {
+            Write-Host '[SKIPPED] Outgoing NTLM traffic is already Audit all (1).' -ForegroundColor Yellow
+            return $false
+        }
+        'DWord:2' {
+            Write-Host '[WARN] Outgoing NTLM traffic is set to Deny all (2). This may be intentional or the result of an earlier WELA release.' -ForegroundColor DarkYellow
+            if ($Auto) {
+                Write-Host "[SKIPPED] Deny all was kept. If it was not set on purpose, change it to Audit all (1): Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' -Name RestrictSendingNTLMTraffic -Value 1 -Type DWord" -ForegroundColor Yellow
+                return $false
+            }
+            if ((Read-Host 'Change Deny all to Audit all (1), allowing outgoing NTLM authentication? (y/N)') -eq 'y') { return $true }
+            Write-Host '[SKIPPED] Deny all was kept.' -ForegroundColor Yellow
+            return $false
+        }
+        default {
+            Write-Host '[SKIPPED] Outgoing NTLM traffic has an unrecognized value or type and was left unchanged.' -ForegroundColor Yellow
+            return $false
+        }
+    }
+    Write-Host "Outgoing NTLM traffic: $description"
+    return ($Auto -or (Read-Host "Change outgoing NTLM traffic from '$description' to 'Audit all (1)'? (Y/n)") -in '','y')
+}
+
 function Set-WelaDomainNtlmAudit {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param ([switch]$Auto)
@@ -1495,8 +1525,17 @@ function Get-WelaBaselineCA {
     return "$path\$name"
 }
 
+function Add-WelaBaselineOmission {
+    param($Omissions, [string]$Reason, [switch]$Unsupported)
+    # Restore has no omissions record. It must verify its complete selection
+    # before writing anything, even if a role has since disappeared.
+    if ($null -eq $Omissions) { throw $Reason }
+    if ($Unsupported) { $Omissions.Unsupported++ } else { $Omissions.Failed++ }
+    Write-Host "[SKIPPED] $Reason" -ForegroundColor Yellow
+}
+
 function Get-WelaBaselineTargets {
-    param([string[]]$Control)
+    param([string[]]$Control, $Omissions, [string[]]$RestoreKeys)
     if ($Control -contains 'EventLogs') { Get-WelaBaselineLogTargets }
     if ($Control -contains 'Registry') {
         # HKLM\SOFTWARE\Policies is shared by the 32- and 64-bit registry
@@ -1507,24 +1546,36 @@ function Get-WelaBaselineTargets {
         New-WelaBaselineRegistryTarget "$root\ModuleLogging\ModuleNames" '*' 'String:*'
         New-WelaBaselineRegistryTarget 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' ProcessCreationIncludeCmdLine_Enabled 'DWord:1'
         $ntlm = 'SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
-        New-WelaBaselineRegistryTarget $ntlm RestrictSendingNTLMTraffic 'DWord:2'
+        # 1 audits outgoing traffic. 2 is a restriction for outgoing NTLM
+        # but enables auditing for all accounts on the incoming setting.
+        New-WelaBaselineRegistryTarget $ntlm RestrictSendingNTLMTraffic 'DWord:1'
         New-WelaBaselineRegistryTarget $ntlm AuditReceivingNTLMTraffic 'DWord:2'
 
-        $domain = Get-WelaDomainNtlmState
-        Write-Host "Domain NTLM auditing: $($domain.Description)"
-        if ($domain.Applicable) {
-            if (-not $domain.Readable) { throw 'Cannot read the domain NTLM policy.' }
-            New-WelaBaselineRegistryTarget 'SYSTEM\CurrentControlSet\Services\Netlogon\Parameters' AuditNTLMInDomain 'DWord:7'
+        # A role-specific setting that could not be read at backup time
+        # must not prevent restoring other registry settings from that backup.
+        $domainTarget = New-WelaBaselineRegistryTarget 'SYSTEM\CurrentControlSet\Services\Netlogon\Parameters' AuditNTLMInDomain 'DWord:7'
+        if (-not $RestoreKeys -or $RestoreKeys -ccontains $domainTarget.Key) {
+            $domain = Get-WelaDomainNtlmState
+            Write-Host "Domain NTLM auditing: $($domain.Description)"
+            if ($domain.Applicable) {
+                if ($domain.Readable) { $domainTarget }
+                else { Add-WelaBaselineOmission $Omissions 'Cannot read the domain NTLM policy.' }
+            }
         }
-        if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' -ErrorAction Stop) {
-            New-WelaBaselineRegistryTarget 'SYSTEM\CurrentControlSet\Services\NTDS\Diagnostics' '15 Field Engineering' 'DWord:5'
+        $ldapTarget = New-WelaBaselineRegistryTarget 'SYSTEM\CurrentControlSet\Services\NTDS\Diagnostics' '15 Field Engineering' 'DWord:5'
+        if (-not $RestoreKeys -or $RestoreKeys -ccontains $ldapTarget.Key) {
+            try {
+                if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' -ErrorAction Stop) { $ldapTarget }
+            } catch { Add-WelaBaselineOmission $Omissions "Cannot check the NTDS role. $_" }
         }
     }
     if ($Control -contains 'AuditPolicy') { Get-WelaBaselineAuditTargets }
     if ($Control -contains 'ADCS') {
-        $ca = Get-WelaBaselineCA
-        if ($ca) { New-WelaBaselineRegistryTarget $ca AuditFilter 'DWord:127' ADCS }
-        else { Write-Host '[N/A] No active local certification authority.' }
+        try {
+            $ca = Get-WelaBaselineCA
+            if ($ca) { New-WelaBaselineRegistryTarget $ca AuditFilter 'DWord:127' ADCS }
+            else { Write-Host '[N/A] No active local certification authority.' }
+        } catch { Add-WelaBaselineOmission $Omissions "Cannot check the active CA. $_" }
     }
 }
 
@@ -1537,7 +1588,9 @@ function Read-WelaBaselineRegistry {
         $kind = $key.GetValueKind($Target.Name).ToString()
         # The baseline sets DWORDs and one literal '*' string. Refuse to
         # overwrite data we cannot round-trip, and never expand %variables%.
-        if ($kind -notin 'DWord','String','ExpandString','QWord') { throw "Unsupported $kind value at $($Target.Label)." }
+        if ($kind -notin 'DWord','String','ExpandString','QWord') {
+            throw [NotSupportedException]::new("Unsupported $kind value at $($Target.Label).")
+        }
         $value = $key.GetValue($Target.Name, $null, 'DoNotExpandEnvironmentNames')
         if ($null -eq $value) { throw "Registry value disappeared at $($Target.Label)." }
         return "$($kind):$value"
@@ -1575,9 +1628,10 @@ function Assert-WelaBaselineValue {
         }
         'Policy' { if ($Value -cmatch '\A[0-3]\z') { return } }
         'Size' {
-            # Many built-in channels report a 4 KiB header in addition to
-            # the 64 KiB chunks (e.g. 1052672). Preserve the exact byte count.
-            if ($Value -cmatch '\A[0-9]+\z' -and [long]$Value -ge 1MB -and ([long]$Value % 64KB) -in 0,4KB) { return }
+            # Windows can report limits such as 102400000 bytes that do not
+            # align with EVTX chunks. Preserve the exact positive Int64 limit.
+            $bytes = 0L
+            if ($Value -cmatch '\A[1-9][0-9]*\z' -and [long]::TryParse($Value, [ref]$bytes)) { return }
         }
         'Enabled' { if ($Value -cin 'True','False') { return } }
     }
@@ -1682,16 +1736,28 @@ function Show-WelaBaselineChange {
 }
 
 function Get-WelaBaselinePlan {
-    param([string[]]$Control, [switch]$Snapshot, [switch]$Auto)
-    foreach ($target in (Get-WelaBaselineTargets $Control)) {
-        $before = Get-WelaBaselineValue $target
-        if ($null -eq $before -and $target.Group -eq 'EventLogs') {
-            Write-Host "[N/A] $($target.Name) is not installed."
+    param([string[]]$Control, [switch]$Snapshot, [switch]$Auto, $Omissions)
+    foreach ($target in (Get-WelaBaselineTargets $Control -Omissions $Omissions)) {
+        try {
+            $before = Get-WelaBaselineValue $target
+            if ($null -eq $before -and $target.Group -eq 'EventLogs') {
+                Write-Host "[N/A] $($target.Name) is not installed."
+                continue
+            }
+            Assert-WelaBaselineValue $target $before
+        } catch [NotSupportedException] {
+            Add-WelaBaselineOmission $Omissions $_.Exception.Message -Unsupported
+            continue
+        } catch {
+            Add-WelaBaselineOmission $Omissions "Cannot capture $($target.Label). $_"
             continue
         }
-        Assert-WelaBaselineValue $target $before
         $change = [pscustomobject]@{ Target=$target; Before=$before; After=$target.Desired }
         if ($Snapshot) { $change.After = $null; $change; continue }
+        if ($target.Name -eq 'RestrictSendingNTLMTraffic') {
+            if (Confirm-WelaOutgoingNtlmAudit -Current $before -Auto:$Auto) { $change }
+            continue
+        }
         if ($before -ceq $target.Desired -or ($target.Kind -eq 'Size' -and [long]$before -ge [long]$target.Desired)) {
             Write-Host "[SKIPPED] $($target.Label) is already configured."
             continue
@@ -1702,12 +1768,12 @@ function Get-WelaBaselinePlan {
 }
 
 function Save-WelaBaselinePlan {
-    param($Plan, [ValidateSet('Snapshot','Configure','Restore')]$Kind)
+    param($Plan, [ValidateSet('Snapshot','Configure','Restore')]$Kind, [int]$Omitted)
     $id = 'WELA-CONFIG-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture) + '-' + [guid]::NewGuid().ToString('N').Substring(0,12)
     $items = @(foreach ($change in $Plan) {
         [pscustomobject]@{ Group=$change.Target.Group; Key=$change.Target.Key; Before=$change.Before; After=$change.After }
     })
-    $data = [pscustomobject]@{ Id=$id; Kind=$Kind; Items=$items }
+    $data = [pscustomobject]@{ Id=$id; Kind=$Kind; Items=$items; Omitted=$Omitted }
     Write-WelaProtectedBackupFile $id before $data -Baseline
     Write-Host "[OK] Verified backup: $id ($Kind, $($items.Count) settings)" -ForegroundColor Green
     Write-Host "Restore with: .\WELA.ps1 configure -Action Restore -Backup $id"
@@ -1741,7 +1807,7 @@ function Get-WelaBaselineRestorePlan {
         if (-not $rows.Count) { return }
     }
     $catalog = @{}
-    foreach ($target in (Get-WelaBaselineTargets $rows.Group)) { $catalog[$target.Key] = $target }
+    foreach ($target in (Get-WelaBaselineTargets $rows.Group -RestoreKeys $rows.Key)) { $catalog[$target.Key] = $target }
     $seen = @{}
     $plan = @()
     foreach ($row in $rows) {
@@ -1754,11 +1820,12 @@ function Get-WelaBaselineRestorePlan {
         Assert-WelaBaselineValue $target $row.Before
         if ($saved.Kind -ne 'Snapshot') {
             Assert-WelaBaselineValue $target $row.After
-            if ($saved.Kind -eq 'Configure' -and $row.After -cne $target.Desired) { throw "Unexpected baseline for $($target.Label)." }
         }
         $current = Get-WelaBaselineValue $target
         Assert-WelaBaselineValue $target $current
         if ($current -ceq $row.Before) { continue }
+        # Compare against the original verified write, even when a newer
+        # release recommends a different value for this setting.
         if ($saved.Kind -ne 'Snapshot' -and $current -cne $row.After) {
             throw "A later change conflicts with $($target.Label). Check Group Policy or use -Control to restore other groups."
         }
@@ -1779,12 +1846,12 @@ function Assert-WelaBaselinePlan {
 }
 
 function Invoke-WelaBaselineChanges {
-    param($Plan, [ValidateSet('Configure','Restore')]$Kind)
+    param($Plan, [ValidateSet('Configure','Restore')]$Kind, [int]$Omitted)
     # Preflight all accepted changes, including after the confirmation prompt.
     # An automatic backup covers only this plan. The receipt narrows it to
     # attempted writes if the run fails partway through.
     Assert-WelaBaselinePlan $Plan Before
-    $id = Save-WelaBaselinePlan $Plan $Kind
+    $id = Save-WelaBaselinePlan $Plan $Kind -Omitted $Omitted
     $started = [Collections.Generic.List[string]]::new()
     try {
         foreach ($change in $Plan) {
@@ -1805,7 +1872,8 @@ function Invoke-WelaBaselineChanges {
             throw "Could not finish the receipt for $id. $failure $_ The verified original is retained. Review it interactively."
         }
     }
-    Write-Host "[OK] $Kind completed. Verified $($Plan.Count) setting(s)." -ForegroundColor Green
+    if ($Omitted) { Write-Host "[WARN] Verified $($Plan.Count) setting(s). Skipped $Omitted." -ForegroundColor Yellow }
+    else { Write-Host "[OK] $Kind completed. Verified $($Plan.Count) setting(s)." -ForegroundColor Green }
 }
 
 function ConfigureAuditSettings {
@@ -1824,15 +1892,10 @@ function ConfigureAuditSettings {
                 $saved = Read-WelaProtectedBackupFile $id before -Baseline
                 $status = $saved.Kind
                 if ($status -ne 'Snapshot' -and -not (Read-WelaProtectedBackupFile $id after -Baseline)) { $status += ', interrupted' }
+                if ($saved.Omitted) { $status += ", $($saved.Omitted) skipped" }
                 Write-Host "$id ($status, $($saved.Items.Count) settings)"
             } catch { Write-Host "[WARN] $id (unreadable) $_" -ForegroundColor Yellow }
         }
-        return
-    }
-    if ($Action -eq 'Backup') {
-        $plan = @(Get-WelaBaselinePlan $Control -Snapshot)
-        if (-not $plan.Count) { Write-Host 'No applicable settings to back up.'; return }
-        $null = Save-WelaBaselinePlan $plan Snapshot
         return
     }
     if ($Action -eq 'Restore') {
@@ -1845,10 +1908,23 @@ function ConfigureAuditSettings {
             return
         }
         Invoke-WelaBaselineChanges $plan Restore
-    } else {
-        $plan = @(Get-WelaBaselinePlan $Control -Auto:$Auto)
-        if (-not $plan.Count) { Write-Host 'No changes selected or needed.'; return }
-        Invoke-WelaBaselineChanges $plan Configure
+        return
+    }
+    $omissions = @{ Unsupported=0; Failed=0 }
+    $snapshot = $Action -eq 'Backup'
+    $plan = @(Get-WelaBaselinePlan $Control -Snapshot:$snapshot -Auto:$Auto -Omissions $omissions)
+    $omitted = $omissions.Unsupported + $omissions.Failed
+    if ($omitted) {
+        Write-Host "[WARN] Excluded from backup and changes: $($omissions.Unsupported) unsupported, $($omissions.Failed) unreadable." -ForegroundColor Yellow
+    }
+    if ($snapshot) {
+        if ($plan.Count) { $null = Save-WelaBaselinePlan $plan Snapshot -Omitted $omitted }
+        else { Write-Host 'No applicable settings to back up.' }
+    } elseif ($plan.Count) {
+        Invoke-WelaBaselineChanges $plan Configure -Omitted $omitted
+    } else { Write-Host 'No changes selected or needed.' }
+    if ($omissions.Failed) {
+        throw "$Action incomplete. Could not read $($omissions.Failed) setting(s). Review the skipped items."
     }
 }
 
@@ -4469,7 +4545,7 @@ switch ($Cmd.ToLower()) {
             if ($isBaseline) {
                 Write-Host 'Backup saves current baseline settings without applying them. It does not save event records.'
                 Write-Host 'Configure and Restore automatically back up changes. Restoring a manual snapshot replaces later edits.'
-                Write-Host 'Use 64-bit PowerShell as Administrator. Baseline changes can deny outgoing NTLM or restart Certificate Services.'
+                Write-Host 'Use 64-bit PowerShell as Administrator. Configure preserves an existing outgoing NTLM deny by default. Changing the CA audit filter may restart Certificate Services.'
             } elseif ($isIis) {
                 Write-Host 'Run audit-iis first. Configure enables File System and Registry success auditing, targeted SACLs'
                 Write-Host 'and IIS W3C request logging. It never installs features or changes the central logging mode.'

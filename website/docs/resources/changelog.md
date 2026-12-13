@@ -9,6 +9,10 @@
 
 - Added automatic backups to `configure` and support for `-Action Backup`, `-Action ListBackups` and `-Action Restore -Backup <ID>`. Restore all or selected event log, registry, audit policy and AD CS settings on the original computer. (#520) (@YamatoSecurity)
 
+**Bug Fixes:**
+
+- `configure` set outgoing NTLM traffic (`RestrictSendingNTLMTraffic`) to `2` (Deny all), which blocks NTLM authentication to remote servers. It now sets `1` (Audit all). Because Deny all can be an intentional policy, an existing `2` is replaced only when an operator confirms it interactively. `-Auto` keeps it and prints the command to switch to auditing. (#521) (@YamatoSecurity)
+
 ## 3.0.0 [2026/12/13] - IIS Armageddon Release
 
 **Improvements:**
