@@ -1839,7 +1839,7 @@ $WelaIisRules = @(
     [pscustomobject]@{ Id = 'kumade-sigma-scan-iis2bleed'; Title = 'IIS2Bleed request rules and correlation'; Cve = 'CVE-2026-145705'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'HttpStatus', 'HttpSubStatus', 'Win32Status') }
     # The access bypass rules pair a refusal with a later 200 on another spelling of the page, from the same
     # client and without a signed-in user, so they need cs-username as well as the request fields.
-    [pscustomobject]@{ Id = 'kumade-sigma-scan-cve-2026-105519'; Title = 'IIS access bypass request rules and correlation'; Cve = 'CVE-2026-105519'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'UriQuery', 'HttpStatus', 'UserName') }
+    [pscustomobject]@{ Id = 'kumade-sigma-scan-cve-2026-105519'; Title = 'IIS access bypass request rules and correlation'; Cve = 'CVE-2026-105519'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'HttpStatus', 'UserName') }
 )
 
 function Initialize-WelaIisNative {

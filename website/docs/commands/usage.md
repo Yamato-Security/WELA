@@ -85,7 +85,7 @@ Kumade's log checks for the **IIS access bypass (CVE-2026-105519)**. The rule se
 | Hayabusa: *ASP.NET Auto-Generated Machine Key Registry Access* (SigmaHQ #6750) | Security 4663 | Registry success auditing and a Query Value/Enumerate Subkeys audit entry on the ASP.NET `AutoGenKeys` keys |
 | Kumade `sigma-scan` NemesIIS rules | IIS W3C logs | `date`, `time`, `cs-uri-stem`, `cs-uri-query`, plus `sc-status` and `time-taken` to tell a request that ran code from one that was rejected, and `cs(User-Agent)` for NemesIIS scanners |
 | Kumade `sigma-scan` IIS2Bleed rules and correlation | IIS W3C logs | `date`, `time`, `c-ip`, `cs-uri-stem`, `sc-status`, `sc-substatus`, `sc-win32-status`, and every request logged (the correlation pairs a 404 with a later 206 from the same client) |
-| Kumade `sigma-scan` CVE-2026-105519 rules and correlation | IIS W3C logs | `date`, `time`, `c-ip`, `cs-uri-stem`, `cs-uri-query`, `sc-status`, `cs-username` (the correlation pairs a refusal with a later 200 on another spelling of the same page, from the same client and without a signed-in user) |
+| Kumade `sigma-scan` CVE-2026-105519 rules and correlation | IIS W3C logs | `date`, `time`, `c-ip`, `cs-uri-stem`, `sc-status`, `cs-username` (the correlation pairs a refusal with a later 200 on another spelling of the same page, from the same client and without a signed-in user) |
 
 WELA also requires `cs-method`, which no rule reads but which shows how a web shell was used. IIS logs all of these fields by default; WELA adds back any that were removed.
 

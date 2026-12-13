@@ -57,7 +57,7 @@ Australian Signals Directorateの推奨設定を自動で適用する:
 | Hayabusa: *ASP.NET Auto-Generated Machine Key Registry Access* (SigmaHQ #6750) | Security 4663 | レジストリの成功監査と、ASP.NETの`AutoGenKeys`キーへの値の照会/サブキーの列挙の監査エントリ |
 | Kumade `sigma-scan`のNemesIISルール | IIS W3Cログ | `date`、`time`、`cs-uri-stem`、`cs-uri-query`と、コードが実行されたリクエストと拒否されたリクエストを区別するための`sc-status`と`time-taken`、NemesIISのスキャナーを見分けるための`cs(User-Agent)` |
 | Kumade `sigma-scan`のIIS2Bleedルールと相関ルール | IIS W3Cログ | `date`、`time`、`c-ip`、`cs-uri-stem`、`sc-status`、`sc-substatus`、`sc-win32-status`と、すべてのリクエストの記録(相関ルールは同じクライアントからの404と、その後の206を組み合わせます) |
-| Kumade `sigma-scan`のCVE-2026-105519ルールと相関ルール | IIS W3Cログ | `date`、`time`、`c-ip`、`cs-uri-stem`、`cs-uri-query`、`sc-status`、`cs-username`(相関ルールは、同じクライアントがページへのアクセスを拒否された後に、サインインしないまま別の表記で同じページから200を受け取ったことを組み合わせます) |
+| Kumade `sigma-scan`のCVE-2026-105519ルールと相関ルール | IIS W3Cログ | `date`、`time`、`c-ip`、`cs-uri-stem`、`sc-status`、`cs-username`(相関ルールは、同じクライアントがページへのアクセスを拒否された後に、サインインしないまま別の表記で同じページから200を受け取ったことを組み合わせます) |
 
 WELAは`cs-method`も必須にしています。これを読むルールはありませんが、Webシェルがどのように使われたかがわかります。これらのフィールドはすべてIISの既定で記録されます。削除されている場合はWELAが追加し直します。
 
