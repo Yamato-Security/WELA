@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 2.2.0 [2026/xx/xx] - IIS Armageddon リリース
+## 3.0.0 [2026/xx/xx] - IIS Armageddon リリース
 
 **改善:**
 
