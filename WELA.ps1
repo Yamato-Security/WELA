@@ -2139,7 +2139,21 @@ function Set-WelaServiceEntry {
     param($Target)
     $change = Get-WelaIisSaclChange $Target -ExplicitScope
     if ($change.Before -ceq $change.After) { return 'Present' }
-    Set-WelaServiceImage $Target $change
+    try { Set-WelaServiceImage $Target $change }
+    catch {
+        $errorCode = $_.Exception.GetBaseException()
+        # Windows can protect these Defender keys even from elevated SACL writes.
+        # Only a denied *write* with a readable, uncovered key can be skipped.
+        # If it inherits an audit entry, removing the parent might lose coverage.
+        if ($errorCode -is [ComponentModel.Win32Exception] -and $errorCode.NativeErrorCode -eq 5 -and
+            $Target.Display -in "$script:WelaServicesRoot\WdFilter\Parameters","$script:WelaServicesRoot\WdNisSvc\Parameters") {
+            $existing = @(Read-WelaIisSaclAces $Target)
+            if (-not @($existing | Where-Object { ($_.Flags -band 0x10) -and ($_.Mask -band $Target.Mask) }).Count) {
+                return 'Protected'
+            }
+        }
+        throw
+    }
     if (-not (Test-WelaExplicitServiceEntry @(Read-WelaIisSaclAces $Target) $Target)) {
         throw 'The replacement audit entry did not read back.'
     }
@@ -2148,7 +2162,7 @@ function Set-WelaServiceEntry {
 
 function Set-WelaServiceImage {
     param($Target, $Change)
-    $current = ConvertTo-WelaIisSaclImage (Read-WelaRawSacl $Target)
+    $current = ConvertTo-WelaIisSaclImage (Read-WelaIisRawSacl $Target)
     if ($current -cne $Change.Before) { throw "The SACL changed during configuration on $($Target.Display). Review it and retry." }
     Set-WelaIisSaclImage $Target $Change.After
 }
@@ -2170,7 +2184,7 @@ function Get-WelaServiceTrim {
     if ($Target.Display -eq $script:WelaServicesRoot) { $mask = 0x10006 }
     elseif ($Target.Display -eq $script:WelaWinSockParameters) { $mask = 6 }
     else { throw "Unexpected migration target: $($Target.Display)" }
-    $acl = Read-WelaRawSacl $Target
+    $acl = Read-WelaIisRawSacl $Target
     $rows = @(ConvertTo-WelaIisAceRows $acl)
     if (-not (Test-WelaExplicitServiceEntry $rows $Target)) { throw "Missing replacement on $($Target.Display)." }
     $matchesFound = @(Get-WelaLegacyServiceIndex $rows $mask)
@@ -2230,7 +2244,7 @@ function Set-WelaServiceAuditing {
     $failed = 0
     $seen = @{}
     foreach ($group in @($objects | Group-Object Key)) {
-        $counts = @{ Added = 0; Present = 0; Absent = 0; Failed = 0 }
+        $counts = @{ Added = 0; Present = 0; Absent = 0; Protected = 0; Failed = 0 }
         foreach ($target in $group.Group) {
             # Some rules name a specific Parameters key as well as the service template.
             $id = "$($target.NativeName)|$($target.Mask)|$($target.Flags)"
@@ -2239,6 +2253,10 @@ function Set-WelaServiceAuditing {
             try {
                 $status = Set-WelaServiceEntry $target
                 $counts[$status]++
+                if ($status -eq 'Protected') {
+                    Write-Host "[WARN] $($target.Display) : Windows denied the audit change. This key remains uncovered." -ForegroundColor DarkYellow
+                    continue
+                }
                 if ($target.Group -eq 'default' -and $target.Display -in $script:WelaServicesRoot,$script:WelaWinSockParameters) {
                     $roots[$target.Display] = $target
                 }
@@ -2247,14 +2265,15 @@ function Set-WelaServiceAuditing {
                     $counts.Absent++
                     continue
                 }
+                if ($failed -eq 0) { Write-Host "[ERROR] $($_.ScriptStackTrace.Split([char]10)[0])" -ForegroundColor Red }
                 $counts.Failed++
                 $failed++
                 Write-Host "[ERROR] $($target.Display) : $($_.Exception.GetBaseException().Message)" -ForegroundColor Red
             }
         }
-        if (-not ($counts.Added + $counts.Present + $counts.Absent + $counts.Failed)) { continue }
-        $summary = "$($group.Name) : $($counts.Added) added, $($counts.Present) already present, $($counts.Absent) absent, $($counts.Failed) failed"
-        if ($counts.Failed) { Write-Host "[WARN] $summary" -ForegroundColor DarkYellow }
+        if (-not ($counts.Added + $counts.Present + $counts.Absent + $counts.Protected + $counts.Failed)) { continue }
+        $summary = "$($group.Name) : $($counts.Added) added, $($counts.Present) already present, $($counts.Absent) absent, $($counts.Protected) protected, $($counts.Failed) failed"
+        if ($counts.Failed -or $counts.Protected) { Write-Host "[WARN] $summary" -ForegroundColor DarkYellow }
         elseif ($counts.Added) { Write-Host "[OK] $summary" -ForegroundColor Green }
         else { Write-Host "[SKIPPED] $summary" -ForegroundColor Yellow }
     }
@@ -2617,7 +2636,7 @@ function ConvertTo-WelaIisAceRows {
     }
 }
 
-function Read-WelaRawSacl {
+function Read-WelaIisRawSacl {
     param($Target)
     Initialize-WelaIisNative
     $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new([WELA.IisNative]::ReadSacl($Target.NativeName, $Target.NativeType), 0)
@@ -2627,7 +2646,7 @@ function Read-WelaRawSacl {
 
 function Read-WelaIisSaclAces {
     param($Target)
-    return @(ConvertTo-WelaIisAceRows (Read-WelaRawSacl $Target))
+    return @(ConvertTo-WelaIisAceRows (Read-WelaIisRawSacl $Target))
 }
 
 function Get-WelaIisSaclMask {
@@ -2674,7 +2693,7 @@ function Get-WelaIisSaclChange {
     # Keep the original binary ACL, including any conditional and inherited entries.
     # An absent ACL and an ACL with zero entries are distinct.
     param($Target, [switch]$ExplicitScope)
-    $acl = Read-WelaRawSacl $Target
+    $acl = Read-WelaIisRawSacl $Target
     $before = ConvertTo-WelaIisSaclImage $acl
     $aces = @(ConvertTo-WelaIisAceRows $acl)
     $present = if ($ExplicitScope) { Test-WelaExplicitServiceEntry $aces $Target }
@@ -2685,7 +2704,7 @@ function Get-WelaIisSaclChange {
     if ($null -eq $acl) { $acl = [System.Security.AccessControl.RawAcl]::new([System.Security.AccessControl.GenericAcl]::AclRevision, 1) }
     $index = $acl.Count
     for ($i = 0; $i -lt $acl.Count; $i++) {
-        if (($acl[$i].AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0) { $index = $i; break }
+        if (([int]$acl[$i].AceFlags -band 0x10) -ne 0) { $index = $i; break }
     }
     $sid = [System.Security.Principal.SecurityIdentifier]::new($script:WelaIisEveryone)
     $acl.InsertAce($index, [System.Security.AccessControl.CommonAce]::new([System.Security.AccessControl.AceFlags]$Target.Flags, [System.Security.AccessControl.AceQualifier]::SystemAudit, $Target.Mask, $sid, $false, $null))

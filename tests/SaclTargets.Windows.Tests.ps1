@@ -122,7 +122,7 @@ Assert (Inherited "$svc\W32Time\TimeProviders\NtpClient") 'Time provider keys in
 Assert (Inherited "$svc\EventLog\Application") 'Event log keys inherit the EventLog audit entry.'
 $source = (Key "$svc\EventLog\Application").GetSubKeyNames() | Select-Object -First 1
 Assert (-not (Inherited "$svc\EventLog\Application\$source")) "Event source keys (EventLog\Application\$source) do not inherit it."
-Assert ($first -match '\[OK\] HKLM:\\SYSTEM\\CurrentControlSet\\Services\\\*\\Parameters : \d+ added') 'Wildcard targets print one summary line.'
+Assert ($first -match '\[(OK|WARN)\] HKLM:\\SYSTEM\\CurrentControlSet\\Services\\\*\\Parameters : \d+ added') 'Wildcard targets print one summary line.'
 
 # Background volume: registry object-access events written while the runner sits idle.
 $quietStart = Get-Date
@@ -158,6 +158,11 @@ do {
 $hits | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $root 'events.json') -Encoding UTF8
 Assert (-not $missing.Count) "Security 4657 recorded writes to every probe key. Missing: $($missing -join ', ')"
 
+foreach ($name in 'WdFilter','WdNisSvc') {
+    if ($first.Contains("[WARN] HKLM:\$svc\$name\Parameters : Windows denied")) {
+        Assert ($first -match '\[WARN\] [^\r\n]+\\\*\\Parameters : [^\r\n]+[1-9]\d* protected') 'A protected target is included in a warning summary.'
+    }
+}
 $second = Run 'repeat' $wela -Migrate
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[OK\] HK' }).Count) 'A second run adds no registry audit entries.'
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[ERROR\]' }).Count) 'A second run reports no errors.'
