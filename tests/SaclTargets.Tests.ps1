@@ -30,12 +30,30 @@ foreach ($section in $registrySections + $userSections) {
         } else {
             Assert ($name -notmatch '^(HK|\\)') "$name is relative to the user hive."
         }
+        if ($name -match '\*') {
+            Assert ($section -like '*_existing') "${name}: a '*' wildcard is only expanded in the *_existing sections."
+            Assert (-not (@($name -split '\\') | Where-Object { $_ -match '\*' -and $_ -ne '*' })) "${name}: '*' must be a whole path segment."
+        }
         if ($t.PSObject.Properties['propagation']) {
             Assert ($section -eq 'registry_existing') "${name}: propagation is only read from registry_existing."
             Assert ($t.propagation -ceq 'NoPropagateInherit' -and $t.inherit) "$name uses NoPropagateInherit with inheritance."
         }
     }
 }
+
+# registry_remove lists audit entries that earlier versions added; WELA removes exact matches.
+foreach ($t in $targets.registry_remove) {
+    Assert ($t.path -cmatch '^HKLM:\\(SOFTWARE|SYSTEM)\\' -and $t.path -notmatch '\*') "registry_remove: $($t.path) is a literal HKLM key."
+    Assert ($t.inherit -is [bool] -and $t.note) "registry_remove: $($t.path) has inherit and a note."
+    foreach ($right in @($t.rights)) { Assert (Test-EnumName ([System.Security.AccessControl.RegistryRights]) $right) "registry_remove: $($t.path) uses a valid registry right: $right." }
+    $readded = @($targets.registry + $targets.registry_existing | Where-Object { $_.path -eq $t.path -and $_.inherit -eq $t.inherit -and -not $_.PSObject.Properties['propagation'] -and (($_.rights -join ',') -eq ($t.rights -join ',')) })
+    Assert (-not $readded.Count) "registry_remove: $($t.path) is not added back with the same entry."
+}
+
+# The whole Services tree is opened for write by svchost all the time: audit it one level deep only.
+$services = 'HKLM:\SYSTEM\CurrentControlSet\Services'
+Assert (-not @($targets.registry + $targets.registry_existing | Where-Object { $_.path -eq $services -and $_.inherit -and $_.propagation -ne 'NoPropagateInherit' }).Count) 'Services is never audited as a whole tree.'
+Assert (@($targets.registry_remove | Where-Object { $_.path -eq $services -and $_.inherit }).Count -eq 1) 'The old whole-tree Services entry is listed in registry_remove.'
 
 foreach ($section in @('files', 'user_files')) {
     foreach ($t in $targets.$section) {

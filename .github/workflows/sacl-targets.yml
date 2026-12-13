@@ -17,7 +17,7 @@ on:
 permissions:
   contents: read
 env:
-  # WELA 2.2.0, the last version that only reads the 'registry' and 'user_registry' sections.
+  # WELA 2.2.0: reads only the 'registry' and 'user_registry' sections and audits the whole Services tree.
   PREVIOUS_WELA_COMMIT: 0f6ab32ec8756bcfddac178b5d84d5bf5a9f143a
 jobs:
   configure-sacl:
@@ -34,19 +34,22 @@ jobs:
         shell: bash
         run: |
           git fetch --depth=1 origin "$PREVIOUS_WELA_COMMIT"
-          git show "$PREVIOUS_WELA_COMMIT:WELA.ps1" > "$RUNNER_TEMP/WELA-2.2.0.ps1"
+          mkdir -p "$RUNNER_TEMP/wela-2.2.0"
+          # Extract from inside the folder: GNU tar reads a D:\ path as a remote host.
+          git archive "$PREVIOUS_WELA_COMMIT" WELA.ps1 config | (cd "$RUNNER_TEMP/wela-2.2.0" && tar -x)
+          ls -R "$RUNNER_TEMP/wela-2.2.0" | head
       - name: SACL target tests in Windows PowerShell 5.1
         if: matrix.engine == 'powershell'
         shell: powershell
         run: |
           ./tests/SaclTargets.Tests.ps1
-          ./tests/SaclTargets.Windows.Tests.ps1 -AllowDisposableAuditWrite -PreviousWela "$env:RUNNER_TEMP\WELA-2.2.0.ps1"
+          ./tests/SaclTargets.Windows.Tests.ps1 -AllowDisposableAuditWrite -PreviousWelaDir "$env:RUNNER_TEMP\wela-2.2.0"
       - name: SACL target tests in PowerShell 7
         if: matrix.engine == 'pwsh'
         shell: pwsh
         run: |
           ./tests/SaclTargets.Tests.ps1
-          ./tests/SaclTargets.Windows.Tests.ps1 -AllowDisposableAuditWrite -PreviousWela "$env:RUNNER_TEMP\WELA-2.2.0.ps1"
+          ./tests/SaclTargets.Windows.Tests.ps1 -AllowDisposableAuditWrite -PreviousWelaDir "$env:RUNNER_TEMP\wela-2.2.0"
       - name: Keep the command output and events
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

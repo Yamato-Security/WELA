@@ -63,7 +63,11 @@ Australian Signals Directorateの推奨設定を自動で適用する:
 
 `*_existing`セクションのキーは作成しません。空のキーでもWindowsの動作が変わったり、他の検知ルールが反応したりするキーがあるためです。たとえば`Control\MiniNt`キーがあるとWindowsはコンピューターをWindows PEとして扱い、イベントログの記録が止まります。また、`Windows Error Reporting\LocalDumps`キーがあるとすべてのプロセスのクラッシュダンプが有効になります。古いバージョンのWELAはこれらのセクションを読まないため、更新された設定ファイルでも無視されます。
 
-`"propagation": "NoPropagateInherit"`を指定したエントリは、そのキーと直下のサブキーだけを対象にします。WELAはこれを`HKLM\SYSTEM\CurrentControlSet\Control`に使用し、`Control`ツリー全体を監査せずに、`SafeBoot\AlternateShell`、`Terminal Server\fDenyTSConnections`、後から作成された`MiniNt`キーなどの値の変更を記録します。
+`"propagation": "NoPropagateInherit"`を指定したエントリは、そのキーと直下のサブキーだけを対象にします。WELAはこれを`HKLM\SYSTEM\CurrentControlSet\Control`に使用し、`Control`ツリー全体を監査せずに、`SafeBoot\AlternateShell`、`Terminal Server\fDenyTSConnections`、後から作成された`MiniNt`キーなどの値の変更を記録します。`Services`にも使用し、新しいサービスの作成と、各サービスキーの`ImagePath`や`Start`などの値の変更を記録します。サービスの`Performance`と`Config`サブキーは、svchostが常に書き込み権限で開くため対象外です。
+
+`*_existing`セクションでは、パスの`*`は存在するすべてのサブキーに一致します。たとえば`Services\*\Parameters`は、インストールされているすべてのサービスの`Parameters`キー(`ServiceDll`、DNSとDHCPのプラグインDLL)を監査します。このようなエントリについては、結果を1行にまとめて表示します。
+
+`registry_remove`には、以前のバージョンのWELAが追加し、このバージョンで置き換えた監査エントリを記載しています。WELAは、他のセクションを適用する前に、完全に一致するエントリ(同じプリンシパル、権限、継承)だけを削除します。以前のバージョンは`Services`ツリー全体とWinsockのカタログを監査していたため、アイドル状態のサーバーでも2分ごとに約400～600件のイベントが記録されていました。
 
 グループポリシーが変更された設定を適用したときや、ソフトウェア、プリンタードライバー、証明書をインストールしたときは、監査対象のキーの一部に書き込みが発生するため、4657イベントがまとまって記録されます。
 

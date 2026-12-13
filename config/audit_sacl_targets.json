@@ -1,5 +1,26 @@
 {
-  "description": "Targeted System Access Control Lists (SACLs) that make Object Access File System (4663), Registry (4657) and Handle Manipulation (4656/4658) auditing produce the events the Hayabusa/Sigma Security-channel rules rely on - WITHOUT enabling global file/registry auditing (which would flood). Only the specific autostart/persistence registry keys (ASEPs) and sensitive files referenced by the ruleset are audited. Principal is 'Everyone'. Registry keys use ContainerInherit so subkeys are covered. Objects that are absent on a given host (e.g. Wow6432Node on 32-bit, NTDS on non-DCs) are skipped. Per-user objects are handled via 'user_registry' and 'user_files': WELA enumerates every profile from ProfileList (plus C:\\Users\\Default so future users inherit the SACL), sets file SACLs under each profile, and sets registry SACLs on each user hive (loaded hives directly via HKU:\\<SID>, offline/Default hives by reg-load/unload of NTUSER.DAT). 'user_registry' keys are relative to the user hive root; 'user_files' paths are relative to the profile directory. Remaining edge cases (folder-redirected AppData on network shares, mandatory profiles) are not covered. Keys in registry_existing and user_registry_existing are only audited where they already exist, because creating them would change Windows behavior (for example Control\\MiniNt or Windows Error Reporting\\LocalDumps); WELA versions that predate these sections ignore them. An entry with \"propagation\": \"NoPropagateInherit\" reaches only the key's immediate subkeys.",
+  "description": "Targeted System Access Control Lists (SACLs) that make Object Access File System (4663), Registry (4657) and Handle Manipulation (4656/4658) auditing produce the events the Hayabusa/Sigma Security-channel rules rely on - WITHOUT enabling global file/registry auditing (which would flood). Only the specific autostart/persistence registry keys (ASEPs) and sensitive files referenced by the ruleset are audited. Principal is 'Everyone'. Registry keys use ContainerInherit so subkeys are covered. Objects that are absent on a given host (e.g. Wow6432Node on 32-bit, NTDS on non-DCs) are skipped. Per-user objects are handled via 'user_registry' and 'user_files': WELA enumerates every profile from ProfileList (plus C:\\Users\\Default so future users inherit the SACL), sets file SACLs under each profile, and sets registry SACLs on each user hive (loaded hives directly via HKU:\\<SID>, offline/Default hives by reg-load/unload of NTUSER.DAT). 'user_registry' keys are relative to the user hive root; 'user_files' paths are relative to the profile directory. Remaining edge cases (folder-redirected AppData on network shares, mandatory profiles) are not covered. Keys in registry_existing and user_registry_existing are only audited where they already exist, because creating them would change Windows behavior (for example Control\\MiniNt or Windows Error Reporting\\LocalDumps); WELA versions that predate these sections ignore them. An entry with \"propagation\": \"NoPropagateInherit\" reaches only the key's immediate subkeys. A '*' path segment in the *_existing sections matches every existing subkey. Entries in registry_remove are audit entries that earlier WELA versions added; WELA removes exactly those (same principal, rights and inheritance) before applying the rest.",
+  "registry_remove": [
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "The whole Services tree, set by earlier versions. svchost opens every service's Performance key and W32Time\\Config for write all the time (about 440 events in two idle minutes); replaced by the narrower Services entries in registry_existing"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "WinSock2 Parameters and its catalogs, set by earlier versions. Processes that use Winsock (browsers, WSL, svchost) open the catalog keys with full access (about 25-85 events in two idle minutes); AutodialDLL stays covered by Services\\*\\Parameters"
+    }
+  ],
   "registry": [
     {
       "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
@@ -218,15 +239,6 @@
       "note": "LSA Security/Authentication/Notification Packages - SSP (T1547.005/T1556)"
     },
     {
-      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters",
-      "inherit": true,
-      "rights": [
-        "SetValue",
-        "CreateSubKey"
-      ],
-      "note": "Winsock LSP (T1546.015)"
-    },
-    {
       "path": "HKLM:\\SOFTWARE\\Microsoft\\Ctf\\LangBarAddin",
       "inherit": true,
       "rights": [
@@ -273,16 +285,6 @@
       "note": "Defender exclusion tampering (T1562.001)"
     },
     {
-      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services",
-      "inherit": true,
-      "rights": [
-        "SetValue",
-        "CreateSubKey",
-        "Delete"
-      ],
-      "note": "Service create/delete + ImagePath/ServiceDLL/Start edits on child keys (T1543.003). Inherited so 4657 on service value changes is captured (4697/7045 cover install only)."
-    },
-    {
       "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SilentProcessExit",
       "inherit": true,
       "rights": [
@@ -294,6 +296,85 @@
     }
   ],
   "registry_existing": [
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "propagation": "NoPropagateInherit",
+      "note": "New services and values on each service key: ImagePath, Start, Type, ObjectName, failure actions, NTDS extension points (service installation and service tampering rules). One level deep, so Performance and Config subkeys stay quiet"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\Parameters",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Parameters of every existing service: ServiceDll, DNS ServerLevelPluginDll, DHCP callout DLLs, LanmanServer shares (ServiceDll Hijack / New DNS ServerLevelPluginDll Installed / DHCP Callout DLL Installation / Disable Administrative Share Creation at Startup)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\NetworkProvider",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Network provider DLL of every existing service (Potential Credential Dumping Attempt Using New NetworkProvider - REG)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\TimeProviders",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey",
+        "Delete"
+      ],
+      "note": "Time provider DLLs (New TimeProviders Registered With Uncommon DLL Name)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\EventLog",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "propagation": "NoPropagateInherit",
+      "note": "Event log file location, size and access per log (Potential EventLog File Location Tampering)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\PortProxy",
+      "inherit": true,
+      "rights": [
+        "SetValue",
+        "CreateSubKey"
+      ],
+      "note": "netsh port forwarding (New PortProxy Registry Entry Added)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\DomainProfile",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Firewall DomainProfile settings: EnableFirewall, DoNotAllowExceptions, authorized applications and open ports (Disable Microsoft Defender Firewall / Allow Exceptions / Add Authorized Applications via Registry)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\StandardProfile",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Firewall StandardProfile settings: EnableFirewall, DoNotAllowExceptions, authorized applications and open ports (Disable Microsoft Defender Firewall / Allow Exceptions / Add Authorized Applications via Registry)"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\PublicProfile",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Firewall PublicProfile settings: EnableFirewall, DoNotAllowExceptions, authorized applications and open ports (Disable Microsoft Defender Firewall / Allow Exceptions / Add Authorized Applications via Registry)"
+    },
     {
       "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellServiceObjects",
       "inherit": true,

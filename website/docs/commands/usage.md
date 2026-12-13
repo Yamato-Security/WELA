@@ -101,7 +101,18 @@ ignore them in an updated config file.
 An entry with `"propagation": "NoPropagateInherit"` covers the key and its immediate subkeys only.
 WELA uses it on `HKLM\SYSTEM\CurrentControlSet\Control`. This catches values such as
 `SafeBoot\AlternateShell`, `Terminal Server\fDenyTSConnections` and a `MiniNt` key created later
-without auditing the whole `Control` tree.
+without auditing the whole `Control` tree. WELA also uses it on `Services`, which catches new
+services and values such as `ImagePath` and `Start` on each service key. Services' `Performance`
+and `Config` subkeys are left out because svchost opens them for writing all the time.
+
+In the `*_existing` sections, a `*` path segment matches every existing subkey. For example,
+`Services\*\Parameters` audits the `Parameters` key of every installed service (`ServiceDll`, DNS
+and DHCP plugin DLLs). WELA prints one summary line for each of these entries.
+
+`registry_remove` lists audit entries that earlier WELA versions added and this version replaces.
+WELA removes only an exact match (same principal, rights and inheritance) before it applies the
+other sections. Earlier versions audited the whole `Services` tree and the WinSock catalogs, which
+wrote about 400 to 600 events every two minutes on an idle server.
 
 Expect bursts of 4657 events when Group Policy applies changed settings, and when software,
 printer drivers or certificates are installed. These write to some of the audited keys.

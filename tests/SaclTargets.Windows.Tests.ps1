@@ -1,7 +1,8 @@
 # End-to-end configure-sacl test for a disposable GitHub-hosted Windows runner. It applies the
 # targets, checks selected SACLs and keys that must never be created, collects Security 4657 events
 # for writes to newly covered keys and checks that a second run changes nothing.
-param([switch]$AllowDisposableAuditWrite, [string]$PreviousWela)
+# -PreviousWelaDir holds WELA.ps1 and config/ from WELA 2.2.0 (before registry_existing existed).
+param([switch]$AllowDisposableAuditWrite, [string]$PreviousWelaDir)
 $ErrorActionPreference = 'Stop'
 if (-not $AllowDisposableAuditWrite -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Explicit opt-in on a disposable GitHub-hosted Windows runner is required.' }
 $repo = Split-Path $PSScriptRoot -Parent
@@ -51,10 +52,18 @@ $mustStayAbsent = @($neverCreate | Where-Object { -not (Exists $_) })
 $neverCreate | ForEach-Object { "$_ present before: $(Exists $_)" } | Set-Content -LiteralPath (Join-Path $root 'preflight.txt') -Encoding UTF8
 Assert ($mustStayAbsent -contains 'SYSTEM\CurrentControlSet\Control\MiniNt') 'Control\MiniNt is absent on the runner (event logging works).'
 
-# A WELA version that predates registry_existing must ignore those entries rather than create them.
-if ($PreviousWela) {
+$scd = [System.Security.AccessControl.RegistryRights]'SetValue,CreateSubKey,Delete'
+function BroadServicesRule { @(AuditRules 'SYSTEM\CurrentControlSet\Services' | Where-Object { -not $_.IsInherited -and $_.RegistryRights -eq $scd -and $_.InheritanceFlags -eq 'ContainerInherit' -and $_.PropagationFlags -eq 'None' }) }
+if ($PreviousWelaDir) {
+    # 1) WELA 2.2.0 with its own targets: this is what hosts configured from main have today,
+    #    including the audit entry on the whole Services tree.
+    $null = Run 'previous-own-config' (Join-Path $PreviousWelaDir 'WELA.ps1')
+    Assert ((BroadServicesRule).Count -eq 1) 'WELA 2.2.0 audits the whole Services tree (the entry this version removes).'
+    Assert (@(AuditRules 'SYSTEM\CurrentControlSet\Services\W32Time\Config' | Where-Object { $_.IsInherited }).Count) 'With WELA 2.2.0, W32Time\Config inherits the Services audit entry.'
+
+    # 2) WELA 2.2.0 with the new targets must ignore registry_existing rather than create those keys.
     $old = Join-Path $repo 'WELA.previous.ps1'
-    Copy-Item -LiteralPath $PreviousWela -Destination $old
+    Copy-Item -LiteralPath (Join-Path $PreviousWelaDir 'WELA.ps1') -Destination $old
     try { $null = Run 'previous' $old } finally { Remove-Item -LiteralPath $old }
     foreach ($k in $mustStayAbsent) { Assert (-not (Exists $k)) "The previous configure-sacl did not create $k from the new targets." }
     Assert (-not @(AuditRules 'SYSTEM\CurrentControlSet\Control').Count) 'The previous configure-sacl ignored the registry_existing section.'
@@ -76,6 +85,28 @@ Assert (@(AuditRules 'SOFTWARE\Microsoft\Netsh' | Where-Object { -not $_.IsInher
 Assert (@(AuditRules 'SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs' | Where-Object { -not $_.IsInherited -and ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::SetValue) }).Count) 'A TrustedInstaller-owned key (KnownDLLs) gets its audit entry without WRITE_DAC.'
 Assert (@(AuditRules 'SAM' | Where-Object { ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::QueryValues) }).Count) 'HKLM\SAM handle requests are audited.'
 
+# Services: the whole-tree entry is gone and the narrower entries replace it.
+$svc = 'SYSTEM\CurrentControlSet\Services'
+function Inherited([string]$Sub) { @(AuditRules $Sub | Where-Object { $_.IsInherited }).Count }
+function Explicit([string]$Sub) { @(AuditRules $Sub | Where-Object { -not $_.IsInherited -and ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::SetValue) }).Count }
+Assert (-not (BroadServicesRule).Count) 'The audit entry on the whole Services tree was removed.'
+Assert (@(AuditRules $svc | Where-Object { -not $_.IsInherited -and $_.RegistryRights -eq $scd -and $_.PropagationFlags -eq 'NoPropagateInherit' }).Count -eq 1) 'Services is audited one level deep.'
+Assert (Inherited "$svc\W32Time") 'A service key inherits the Services audit entry (ImagePath, Start, ObjectName).'
+Assert (-not (Inherited "$svc\W32Time\Config")) 'W32Time\Config no longer inherits an audit entry.'
+$perf = @('BITS', 'Dnscache', 'ESENT', 'MSDTC', 'LSM') | ForEach-Object { "$svc\$_\Performance" } | Where-Object { Exists $_ } | Select-Object -First 1
+Assert ($perf -and -not (Inherited $perf)) "A service Performance key ($perf) no longer inherits an audit entry."
+Assert (Explicit "$svc\LanmanServer\Parameters") 'Services\*\Parameters expands to existing keys, e.g. LanmanServer\Parameters (ServiceDll, shares).'
+Assert (Explicit "$svc\LanmanWorkstation\NetworkProvider") 'Services\*\NetworkProvider expands to existing keys.'
+Assert (Explicit "$svc\WinSock2\Parameters") 'WinSock2\Parameters (AutodialDLL) is covered by Services\*\Parameters.'
+Assert (-not @(AuditRules "$svc\WinSock2\Parameters" | Where-Object { -not $_.IsInherited -and $_.InheritanceFlags -eq 'ContainerInherit' }).Count) 'The old inherited WinSock2\Parameters entry was removed.'
+Assert (-not (Inherited "$svc\WinSock2\Parameters\Protocol_Catalog9")) 'The WinSock catalog keys no longer inherit an audit entry.'
+Assert (Inherited "$svc\W32Time\TimeProviders\NtpClient") 'Time provider keys inherit the TimeProviders audit entry.'
+Assert (Inherited "$svc\EventLog\Application") 'Event log keys inherit the EventLog audit entry.'
+$source = (Key "$svc\EventLog\Application").GetSubKeyNames() | Select-Object -First 1
+Assert (-not (Inherited "$svc\EventLog\Application\$source")) "Event source keys (EventLog\Application\$source) do not inherit it."
+Assert ($first -match '\[OK\] HKLM:\\SYSTEM\\CurrentControlSet\\Services\\\*\\Parameters : \d+ added') 'Wildcard targets print one summary line.'
+if ($PreviousWelaDir) { Assert ($first -match 'removed the old audit entry') 'configure-sacl reports that it removed the old Services entry.' }
+
 # Background volume: registry object-access events written while the runner sits idle.
 $quietStart = Get-Date
 Start-Sleep -Seconds 120
@@ -87,10 +118,16 @@ $top | Format-Table -AutoSize | Out-String -Width 400 | Set-Content -LiteralPath
 $quiet | Select-Object Id, ObjectName, ObjectValueName, ProcessName, AccessMask | Export-Csv -LiteralPath (Join-Path $root 'quiet-events.csv') -NoTypeInformation -Encoding UTF8
 Write-Host "Registry object-access events in a 120-second idle window: $($quiet.Count)"
 $top | Format-Table -AutoSize | Out-String -Width 400 | Write-Host
+$svcEvents = @($quiet | Where-Object { $_.ObjectName -match '\\Services(\\|$)' })
+$busy = @($svcEvents | Where-Object { $_.ObjectName -match '\\Services\\[^\\]+\\Performance$|\\Services\\W32Time\\Config(\\|$)|\\WinSock2\\Parameters\\(Protocol|NameSpace)_Catalog' })
+Write-Host "Services tree events in the idle window: $($svcEvents.Count) (Performance, W32Time\Config and WinSock catalogs: $($busy.Count))"
+Assert (-not $busy.Count) 'No idle-window events from Services\*\Performance, W32Time\Config or the WinSock catalogs.'
 
 # Benign writes to newly covered keys produce the Security 4657 events the rules read.
 $since = (Get-Date).AddSeconds(-2)
-$probes = @('SOFTWARE\Microsoft\Netsh', 'SYSTEM\CurrentControlSet\Control\CrashControl', 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports')
+$probes = @('SOFTWARE\Microsoft\Netsh', 'SYSTEM\CurrentControlSet\Control\CrashControl', 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports',
+             'SYSTEM\CurrentControlSet\Services\W32Time', 'SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters',
+             'SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpClient')
 foreach ($p in $probes) {
     $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($p, $true)
     try { $k.SetValue('WelaSaclProbe', 'probe'); $k.DeleteValue('WelaSaclProbe') } finally { $k.Close() }
