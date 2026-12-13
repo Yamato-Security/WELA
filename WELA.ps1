@@ -2123,7 +2123,10 @@ function Set-WelaRegistrySacl {
         Write-Host "[SKIPPED] $label : SACL already present ($($Target.Note))" -ForegroundColor Yellow
         return
     }
-    Set-WelaBackedUpSacl $Journal $Target $change
+    if ((Set-WelaBackedUpSacl $Journal $Target $change) -eq 'Protected') {
+        Write-Host "[SKIPPED] $label : Windows denied the audit write on a protected Defender key. Check coverage with audit-sacl." -ForegroundColor DarkYellow
+        return
+    }
     Write-Host "[OK] $label  ($($Target.Note))" -ForegroundColor Green
 }
 
@@ -3581,6 +3584,11 @@ function Set-WelaBackedUpSacl {
         # A denied native write (for example a protected Defender key) did
         # not install our entry. Never roll back another writer's later change.
         $Journal.Skipped.Add($index)
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -eq 5 -and
+            $key -match '^MACHINE\\SOFTWARE\\Microsoft\\Windows Defender\\(Exclusions|Features|Threats|Real-Time Protection|Spynet|Windows Defender Exploit Guard)$') {
+            return 'Protected'
+        }
         throw
     }
     $Journal.Latest[$key] = $after
