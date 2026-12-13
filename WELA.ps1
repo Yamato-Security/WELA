@@ -4,11 +4,14 @@
     [switch]$Debug,
     [string]$Baseline,
     [switch]$Auto,
-    [switch]$Help
+    [switch]$Help,
+    [string]$IisAuditAction = "Audit",
+    [string[]]$IisAuditControl,
+    [string]$IisAuditBackup
 )
 
 $WELAVersion     = "2.2.0"
-$WELAReleaseName = "Dev Release"
+$WELAReleaseName = "IIS Armageddon Release"
 
 # 実行時のカレントディレクトリに依存しないよう、すべてスクリプトの場所を基準にする
 $ScriptRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -1810,6 +1813,1211 @@ function Get-WelaUserProfiles {
     return $result
 }
 
+# ---------------------------------------------------------------------------------------------
+# iis-auditing: the logging that the NemesIIS (CVE-2026-142748) and IIS2Bleed (CVE-2026-145705)
+# detections need on an IIS server.
+# - The Hayabusa rules read Security 4663, which Windows writes only when File System/Registry
+#   success auditing is enabled AND the object has an audit entry (SACL).
+# - Kumade's sigma-scan rules read IIS W3C text logs, which need the right fields and every
+#   request logged.
+# Audit is read-only. Configure never creates missing audit targets.
+# ---------------------------------------------------------------------------------------------
+$WelaIisFileSystemGuid = '0CCE921D-69AE-11D9-BED3-505054503030'
+$WelaIisRegistryGuid   = '0CCE921E-69AE-11D9-BED3-505054503030'
+$WelaIisEveryone       = 'S-1-1-0'
+$WelaIisBackupPattern  = '\AWELA-[0-9]{8}-[0-9]{6}-[a-f0-9]{12}\z'
+# c-uri is cs-uri-stem plus cs-uri-query. The IIS2Bleed rules also match sc-status, sc-substatus
+# and sc-win32-status, and its correlation groups requests by c-ip within a time window.
+# time-taken and sc-status help prioritize suspicious requests. Neither proves execution.
+# cs(User-Agent), cs-username and cs-method give the analyst context for the request.
+$WelaIisW3cFields = @('Date', 'Time', 'ClientIP', 'UriStem', 'UriQuery', 'HttpStatus', 'HttpSubStatus', 'Win32Status', 'Method', 'UserName', 'UserAgent', 'TimeTaken')
+# A central log mixes sites. Per-site logs already have a W3SVC<n> directory.
+$WelaIisCentralW3cFields = $WelaIisW3cFields + 'SiteName'
+$WelaIisRules = @(
+    [pscustomobject]@{ Id = '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5'; Title = 'IIS Worker Reading ASP.NET Web Administration Page From WinSxS'; Cve = 'CVE-2026-142748'; Source = 'Hayabusa, SigmaHQ #6747'; Needs = 'FileSystem' }
+    [pscustomobject]@{ Id = '8a02565f-8de3-49f1-a0cf-9e10a797632e'; Title = 'ASP.NET Auto-Generated Machine Key Registry Access'; Cve = 'CVE-2026-142748'; Source = 'Hayabusa, SigmaHQ #6750'; Needs = 'Registry' }
+    [pscustomobject]@{ Id = 'kumade-sigma-scan-nemesiis'; Title = 'NemesIIS request rules'; Cve = 'CVE-2026-142748'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'UriStem', 'UriQuery', 'HttpStatus', 'TimeTaken', 'UserAgent') }
+    [pscustomobject]@{ Id = 'kumade-sigma-scan-iis2bleed'; Title = 'IIS2Bleed request rules and correlation'; Cve = 'CVE-2026-145705'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'HttpStatus', 'HttpSubStatus', 'Win32Status', 'SiteName') }
+    # The bypass rules exclude other exploit indicators in c-uri, including cs-uri-query.
+    [pscustomobject]@{ Id = 'kumade-sigma-scan-cve-2026-105519'; Title = 'IIS access bypass request rules and correlation'; Cve = 'CVE-2026-105519'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'UriQuery', 'HttpStatus', 'UserName', 'SiteName') }
+)
+
+function Initialize-WelaIisNative {
+    if ('WELA.IisNative' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+namespace WELA {
+    public static class IisNative {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AuditPolicyInformation { public Guid Subcategory; public UInt32 Information; public Guid Category; }
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        private static extern bool AuditQuerySystemPolicy([In] Guid[] subcategories, UInt32 count, out IntPtr policy);
+        [DllImport("advapi32.dll")]
+        private static extern void AuditFree(IntPtr buffer);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern UInt32 GetNamedSecurityInfo(string name, int type, UInt32 info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern UInt32 SetNamedSecurityInfo(string name, int type, UInt32 info, IntPtr owner, IntPtr group, IntPtr dacl, byte[] sacl);
+        [DllImport("advapi32.dll")]
+        private static extern UInt32 GetSecurityDescriptorLength(IntPtr descriptor);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr memory);
+        private const UInt32 SaclSecurityInformation = 8;
+
+        // Success = 1, failure = 2. auditpol /get prints localized text, so query the API instead.
+        public static int QueryAuditPolicy(Guid subcategory) {
+            IntPtr buffer;
+            if (!AuditQuerySystemPolicy(new Guid[] { subcategory }, 1, out buffer)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try {
+                if (buffer == IntPtr.Zero) throw new InvalidOperationException("The audit policy query returned no data.");
+                AuditPolicyInformation policy = (AuditPolicyInformation)Marshal.PtrToStructure(buffer, typeof(AuditPolicyInformation));
+                if (policy.Subcategory != subcategory) throw new InvalidOperationException("The audit policy query returned another subcategory.");
+                if (policy.Information > 4) throw new InvalidOperationException("Unexpected audit policy flags " + policy.Information + ".");
+                return (int)(policy.Information & 3);
+            } finally { AuditFree(buffer); }
+        }
+
+        // Reads only the SACL (SeSecurityPrivilege must be enabled). Owner, group and DACL are not requested.
+        public static byte[] ReadSacl(string name, int type) {
+            IntPtr descriptor;
+            UInt32 error = GetNamedSecurityInfo(name, type, SaclSecurityInformation, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out descriptor);
+            if (error != 0) throw new Win32Exception((int)error);
+            try {
+                byte[] bytes = new byte[GetSecurityDescriptorLength(descriptor)];
+                Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+                return bytes;
+            } finally { LocalFree(descriptor); }
+        }
+
+        // Writes only the SACL. Owner, group and DACL are left untouched, so this also works on
+        // TrustedInstaller-owned files where administrators cannot change the DACL.
+        public static void WriteSacl(string name, int type, byte[] sacl) {
+            UInt32 error = SetNamedSecurityInfo(name, type, SaclSecurityInformation, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, sacl);
+            if (error != 0) throw new Win32Exception((int)error);
+        }
+    }
+}
+'@
+}
+
+function Get-WelaIisAuditPolicyMask {
+    param([string]$Guid)
+    Initialize-WelaIisNative
+    return [WELA.IisNative]::QueryAuditPolicy([guid]$Guid)
+}
+
+function Get-WelaIisPrecedence {
+    # "Audit: Force audit policy subcategory settings to override audit policy category settings".
+    # Without it, a legacy category policy (for example from a GPO) can override the subcategories.
+    $key = Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -ErrorAction Stop
+    if ($key.GetValueNames() -notcontains 'SCENoApplyLegacyAuditPolicy') { return [pscustomobject]@{ State = 'NotConfigured'; Value = $null; Type = $null } }
+    $value = $key.GetValue('SCENoApplyLegacyAuditPolicy')
+    $type = $key.GetValueKind('SCENoApplyLegacyAuditPolicy').ToString()
+    $state = if ($type -ne 'DWord' -or $value -notin @(0, 1)) { 'Unknown' } elseif ($value -eq 1) { 'Enabled' } else { 'Disabled' }
+    return [pscustomobject]@{ State = $state; Value = $value; Type = $type }
+}
+
+function Invoke-WelaIisAuditpol {
+    # Change the success bit only. Never import system-wide policy from a backup.
+    param([string]$Guid, [switch]$DisableSuccess)
+    $flag = if ($DisableSuccess) { '/success:disable' } else { '/success:enable' }
+    $output = & (Join-Path $env:SystemRoot 'System32\auditpol.exe') /set "/subcategory:{$Guid}" $flag 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "auditpol failed ($LASTEXITCODE): $(@($output) -join ' ')" }
+}
+
+function Get-WelaIisAutoGenKeyPaths {
+    # ASP.NET keeps auto-generated machine keys under AutoGenKeys of each runtime version.
+    # Only existing keys are returned: a missing key is never created.
+    $roots = @('SOFTWARE\Microsoft\ASP.NET')
+    if ([Environment]::Is64BitOperatingSystem) { $roots += 'SOFTWARE\WOW6432Node\Microsoft\ASP.NET' }
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        foreach ($root in $roots) {
+            $key = $base.OpenSubKey($root)
+            if (-not $key) { continue }
+            try {
+                foreach ($version in @($key.GetSubKeyNames() | Sort-Object)) {
+                    $child = $key.OpenSubKey($version)
+                    if (-not $child) { continue }
+                    try {
+                        $name = @($child.GetSubKeyNames() | Where-Object { $_ -ieq 'AutoGenKeys' }) | Select-Object -First 1
+                        if ($name) { "$root\$version\$name" }
+                    } finally { $child.Close() }
+                }
+            } finally { $key.Close() }
+        }
+    } finally { $base.Close() }
+}
+
+function Get-WelaIisWebAdminFiles {
+    # The legacy ASP.NET Web Administration default.aspx files in the component store.
+    # Published NemesIIS exploit chains compile one of them as a carrier.
+    $store = Join-Path $env:SystemRoot 'WinSxS'
+    foreach ($directory in @([IO.Directory]::EnumerateDirectories($store, '*aspnet_webadmin*') | Sort-Object)) {
+        if (([IO.File]::GetAttributes($directory) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+        $file = Join-Path $directory 'default.aspx'
+        if ([IO.File]::Exists($file) -and ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) -eq 0) { $file }
+    }
+}
+
+function Get-WelaIisSaclTargets {
+    $targets = @()
+    foreach ($path in @(Get-WelaIisAutoGenKeyPaths)) {
+        # KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS, success, inherited by subkeys (flags 0x40 | 0x02).
+        $targets += [pscustomobject]@{ Kind = 'Registry'; Display = "HKLM\$path"; NativeName = "MACHINE\$path"; NativeType = 4; Rule = '8a02565f-8de3-49f1-a0cf-9e10a797632e'; Mask = 9; Flags = 66; Rights = 'QueryValues, EnumerateSubKeys; this key and subkeys' }
+    }
+    foreach ($path in @(Get-WelaIisWebAdminFiles)) {
+        # FILE_READ_DATA, success (flag 0x40).
+        $targets += [pscustomobject]@{ Kind = 'FileSystem'; Display = $path; NativeName = $path; NativeType = 1; Rule = '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5'; Mask = 1; Flags = 64; Rights = 'ReadData' }
+    }
+    return $targets
+}
+
+function ConvertTo-WelaIisAceRows {
+    param($Acl)
+    if (-not $Acl) { return }
+    foreach ($ace in $Acl) {
+        # A callback ACE may be conditional, so it cannot establish unconditional coverage.
+        $ordinary = ($ace -is [System.Security.AccessControl.CommonAce]) -and -not $ace.IsCallback -and $ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::SystemAudit
+        [pscustomobject]@{ Sid = $(if ($ordinary) { $ace.SecurityIdentifier.Value } else { '' }); Mask = $(if ($ordinary) { [int]$ace.AccessMask } else { 0 }); Flags = [int]$ace.AceFlags; Ordinary = $ordinary }
+    }
+}
+
+function Read-WelaIisSaclAces {
+    param($Target)
+    Initialize-WelaIisNative
+    $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new([WELA.IisNative]::ReadSacl($Target.NativeName, $Target.NativeType), 0)
+    return @(ConvertTo-WelaIisAceRows $descriptor.SystemAcl)
+}
+
+function Test-WelaIisSaclCompliant {
+    # Rights can be spread across multiple Everyone success entries. Check this object
+    # and propagation separately. INHERITED_ACE (0x10) only identifies the entry's origin.
+    param($Aces, $Target)
+    $effective = 0
+    $propagated = 0
+    foreach ($ace in @($Aces)) {
+        if (-not $ace -or -not $ace.Ordinary -or $ace.Sid -cne $script:WelaIisEveryone) { continue }
+        if (($ace.Flags -band 0x40) -eq 0) { continue }
+        if (($ace.Flags -band 0x08) -eq 0) { $effective = $effective -bor $ace.Mask }
+        # Container inheritance must reach all generations of registry subkeys.
+        if (($ace.Flags -band 0x06) -eq 0x02) { $propagated = $propagated -bor $ace.Mask }
+    }
+    return (($effective -band $Target.Mask) -eq $Target.Mask -and
+        (($Target.Flags -band 0x02) -eq 0 -or ($propagated -band $Target.Mask) -eq $Target.Mask))
+}
+
+function ConvertTo-WelaIisSaclImage {
+    param($Acl)
+    if ($null -eq $Acl) { return '' }
+    $binary = New-Object byte[] $Acl.BinaryLength
+    $Acl.GetBinaryForm($binary, 0)
+    return [Convert]::ToBase64String($binary)
+}
+
+function Get-WelaIisSaclChange {
+    # Keep the original binary ACL, including any conditional and inherited entries.
+    # An absent ACL and an ACL with zero entries are distinct.
+    param($Target)
+    Initialize-WelaIisNative
+    $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new([WELA.IisNative]::ReadSacl($Target.NativeName, $Target.NativeType), 0)
+    $acl = $descriptor.SystemAcl
+    $before = ConvertTo-WelaIisSaclImage $acl
+    if (Test-WelaIisSaclCompliant @(ConvertTo-WelaIisAceRows $acl) $Target) {
+        return [pscustomobject]@{ Before = $before; After = $before }
+    }
+    if ($null -eq $acl) { $acl = [System.Security.AccessControl.RawAcl]::new([System.Security.AccessControl.GenericAcl]::AclRevision, 1) }
+    $index = $acl.Count
+    for ($i = 0; $i -lt $acl.Count; $i++) {
+        if (($acl[$i].AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0) { $index = $i; break }
+    }
+    $sid = [System.Security.Principal.SecurityIdentifier]::new($script:WelaIisEveryone)
+    $acl.InsertAce($index, [System.Security.AccessControl.CommonAce]::new([System.Security.AccessControl.AceFlags]$Target.Flags, [System.Security.AccessControl.AceQualifier]::SystemAudit, $Target.Mask, $sid, $false, $null))
+    return [pscustomobject]@{ Before = $before; After = (ConvertTo-WelaIisSaclImage $acl) }
+}
+
+function Set-WelaIisSaclImage {
+    param($Target, [string]$Image)
+    $binary = $null
+    if ($Image.Length) {
+        $binary = [Convert]::FromBase64String($Image)
+        $null = [System.Security.AccessControl.RawAcl]::new($binary, 0)
+    }
+    [WELA.IisNative]::WriteSacl($Target.NativeName, $Target.NativeType, $binary)
+}
+
+function Add-WelaIisSaclAce {
+    param($Target, $Backup)
+    $change = Get-WelaIisSaclChange $Target
+    if ($change.Before -ceq $change.After) { return $false }
+    Start-WelaIisChange $Backup $Target.NativeName $change.Before
+    Set-WelaIisSaclImage $Target $change.After
+    return $true
+}
+
+function Get-WelaIisAppcmdPath {
+    $path = Join-Path $env:SystemRoot 'System32\inetsrv\appcmd.exe'
+    if (Test-Path -LiteralPath $path -PathType Leaf -ErrorAction Stop) { return $path }
+    return $null
+}
+
+function Test-WelaIisWebService {
+    # Check installation even when the service is stopped. Management tools alone are insufficient.
+    Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\W3SVC' -PathType Container -ErrorAction Stop
+}
+
+function Get-WelaIisHostState {
+    try {
+        if (-not (Test-WelaIisWebService)) {
+            return [pscustomobject]@{ Status = 'NotInstalled'; Diagnostic = 'The IIS web service (W3SVC) is not installed. No settings will be changed.' }
+        }
+        if (-not (Get-WelaIisAppcmdPath)) { throw 'IIS is installed but appcmd.exe is unavailable. Check the IIS management tools.' }
+        [pscustomobject]@{ Status = 'Installed'; Diagnostic = '' }
+    } catch {
+        [pscustomobject]@{ Status = 'Unknown'; Diagnostic = "Cannot verify IIS prerequisites. $_" }
+    }
+}
+
+function Invoke-WelaIisAppcmd {
+    param([string[]]$Arguments)
+    $appcmd = Get-WelaIisAppcmdPath
+    if (-not $appcmd) { throw 'IIS appcmd.exe is not installed.' }
+    $output = & $appcmd @Arguments 2>&1
+    $text = (@($output) | ForEach-Object { "$_" }) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "appcmd $($Arguments -join ' ') failed ($LASTEXITCODE): $text" }
+    return $text
+}
+
+function Read-WelaIisAppcmdXml {
+    param([string[]]$Arguments)
+    $text = Invoke-WelaIisAppcmd -Arguments ($Arguments + '/xml')
+    $start = $text.IndexOf('<')
+    if ($start -lt 0) { throw "appcmd returned no XML: $text" }
+    $xml = New-Object Xml.XmlDocument
+    $xml.XmlResolver = $null
+    $xml.LoadXml($text.Substring($start))
+    return $xml
+}
+
+function ConvertTo-WelaIisFlagList {
+    # IIS stores flag lists as "Date, Time, ..." (comma and space).
+    param([string]$Value)
+    @(([string]$Value) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+
+function Get-WelaIisLogFileState {
+    param($Element, $Fallback, [string[]]$RequiredFields = $script:WelaIisW3cFields)
+    $read = {
+        param($name)
+        if ($Element -and $Element.HasAttribute($name)) { return $Element.GetAttribute($name) }
+        if ($Fallback) { return $Fallback.$name }
+        return $null
+    }
+    [pscustomobject]@{
+        logFormat = & $read 'logFormat'
+        enabled = & $read 'enabled'
+        logTargetW3C = & $read 'logTargetW3C'
+        logExtFileFlags = & $read 'logExtFileFlags'
+        RequiredFields = $RequiredFields
+    }
+}
+
+function Get-WelaIisLogFileMissing {
+    param($LogFile)
+    $missing = @()
+    if ([string]$LogFile.logFormat -ne 'W3C') { $missing += 'logFormat=W3C' }
+    if ([string]$LogFile.enabled -ne 'true') { $missing += 'enabled=true' }
+    # IIS 8.0 and earlier have no logTargetW3C attribute and always write files.
+    if ($LogFile.logTargetW3C -and (ConvertTo-WelaIisFlagList $LogFile.logTargetW3C) -notcontains 'File') { $missing += 'logTargetW3C includes File' }
+    $flags = ConvertTo-WelaIisFlagList $LogFile.logExtFileFlags
+    foreach ($field in $LogFile.RequiredFields) { if ($flags -notcontains $field) { $missing += $field } }
+    return $missing
+}
+
+function Read-WelaIisCentralLog {
+    $log = (Read-WelaIisAppcmdXml @('list', 'config', '-section:system.applicationHost/log', '/config:*')).SelectSingleNode('//*[@centralLogFileMode]')
+    if (-not $log) { throw 'appcmd did not report system.applicationHost/log.' }
+    $mode = $log.GetAttribute('centralLogFileMode')
+    $central = $log.SelectSingleNode('centralW3CLogFile')
+    if ($mode -eq 'CentralW3C' -and -not $central) { throw 'appcmd did not report centralW3CLogFile.' }
+    $fallback = [pscustomobject]@{ logFormat = 'W3C'; enabled = $null; logTargetW3C = $null; logExtFileFlags = $null }
+    [pscustomobject]@{ Mode = $mode; LogFile = Get-WelaIisLogFileState $central $fallback $script:WelaIisCentralW3cFields }
+}
+
+function Read-WelaIisSiteDefaults {
+    $defaults = (Read-WelaIisAppcmdXml @('list', 'config', '-section:system.applicationHost/sites', '/config:*')).SelectSingleNode('//siteDefaults/logFile')
+    if (-not $defaults) { throw 'appcmd did not report siteDefaults/logFile.' }
+    Get-WelaIisLogFileState $defaults $null
+}
+
+function Read-WelaIisSites {
+    param($SiteDefaults, [string]$Name)
+    # Read explicit values separately so schema defaults do not hide siteDefaults.
+    $sitesXml = Read-WelaIisAppcmdXml @('list', 'config', '-section:system.applicationHost/sites')
+    foreach ($site in $sitesXml.SelectNodes('//site')) {
+        if ($Name -and $site.GetAttribute('name') -cne $Name) { continue }
+        $element = $site.SelectSingleNode('logFile')
+        [pscustomobject]@{
+            Name = $site.GetAttribute('name')
+            Explicit = @(if ($element) { foreach ($attribute in @($element.Attributes)) { $attribute.Name } })
+            LogFile = Get-WelaIisLogFileState $element $SiteDefaults
+        }
+    }
+}
+
+function Read-WelaIisWebSection {
+    param([string]$Section, [string]$App)
+    $arguments = @('list', 'config')
+    if ($App) { $arguments += $App }
+    Read-WelaIisAppcmdXml ($arguments + @("-section:system.webServer/$Section", '/config:*'))
+}
+
+function Read-WelaIisHttpLogging {
+    param([string]$App = '')
+    $node = (Read-WelaIisWebSection 'httpLogging' $App).SelectSingleNode('//*[@dontLog]')
+    if (-not $node -or -not $node.HasAttribute('selectiveLogging')) { throw "appcmd did not report effective httpLogging settings for '$App'." }
+    [pscustomobject]@{ Path = $App; dontLog = $node.GetAttribute('dontLog'); selectiveLogging = $node.GetAttribute('selectiveLogging') }
+}
+
+function Test-WelaIisLoggingModule {
+    param([string]$App = '', [string]$Section = 'modules')
+    $xml = Read-WelaIisWebSection $Section $App
+    return [bool]$xml.SelectSingleNode("//add[@name='HttpLoggingModule']")
+}
+
+function Get-WelaIisLoggingState {
+    $central = Read-WelaIisCentralLog
+    $siteDefaults = $null
+    $sites = @()
+    if ($central.Mode -eq 'Site') {
+        $siteDefaults = Read-WelaIisSiteDefaults
+        $sites = @(Read-WelaIisSites $siteDefaults)
+    }
+    $module = [pscustomobject]@{
+        Installed = Test-WelaIisLoggingModule -Section 'globalModules'
+        Enabled = Test-WelaIisLoggingModule
+    }
+    # An application can remove an otherwise enabled module.
+    $apps = (Read-WelaIisAppcmdXml @('list', 'app')).SelectNodes('//APP') | ForEach-Object { $_.GetAttribute('APP.NAME') } | Sort-Object
+    $httpLogging = @(
+        Read-WelaIisHttpLogging
+        foreach ($app in $apps) {
+            if (-not $app) { throw 'appcmd returned an application without a name.' }
+            $entry = Read-WelaIisHttpLogging $app
+            if ($module.Installed -and $module.Enabled -and -not (Test-WelaIisLoggingModule $app)) {
+                $entry | Add-Member -NotePropertyName ModuleDisabled -NotePropertyValue $true
+            }
+            $entry
+        }
+    )
+    [pscustomobject]@{
+        CentralLogFileMode = $central.Mode; CentralW3C = $central.LogFile
+        SiteDefaults = $siteDefaults; Sites = $sites; HttpLogging = $httpLogging; LoggingModule = $module
+    }
+}
+
+function Test-WelaIisHttpLogging {
+    param($Entry)
+    ([string]$Entry.dontLog -eq 'false') -and ([string]$Entry.selectiveLogging -eq 'LogAll')
+}
+
+function Get-WelaIisAuditPolicyState {
+    try {
+        $precedence = Get-WelaIisPrecedence
+        $fileSystem = Get-WelaIisAuditPolicyMask -Guid $script:WelaIisFileSystemGuid
+        $registry = Get-WelaIisAuditPolicyMask -Guid $script:WelaIisRegistryGuid
+        [pscustomobject]@{ Precedence = $precedence; FileSystem = $fileSystem; Registry = $registry; Error = $null }
+    } catch { [pscustomobject]@{ Precedence = $null; FileSystem = $null; Registry = $null; Error = "$_" } }
+}
+
+function Get-WelaIisSaclPlan {
+    try { $targets = @(Get-WelaIisSaclTargets) } catch { return [pscustomobject]@{ Status = 'Unknown'; Targets = @(); Diagnostic = "$_" } }
+    $rows = @(foreach ($target in $targets) {
+        $row = $target | Select-Object *, @{ n = 'Status'; e = { 'Unknown' } }, @{ n = 'Diagnostic'; e = { '' } }
+        try {
+            $row.Status = $(if (Test-WelaIisSaclCompliant @(Read-WelaIisSaclAces $target) $target) { 'AlreadyCompliant' } else { 'ChangeRequired' })
+        } catch { $row.Diagnostic = "The SACL could not be read (run elevated; SeSecurityPrivilege is required): $_" }
+        $row
+    })
+    $status = if (@($rows | Where-Object { $_.Status -eq 'Unknown' }).Count) { 'Unknown' } else { 'Read' }
+    [pscustomobject]@{ Status = $status; Targets = $rows; Diagnostic = 'Missing keys and files are not created. AutoGenKeys exists only after ASP.NET has started an application pool.' }
+}
+
+function Get-WelaIisW3cPlan {
+    try { $state = Get-WelaIisLoggingState } catch { return [pscustomobject]@{ Status = 'Unknown'; State = $null; Scopes = @(); Diagnostic = "$_" } }
+    $scopes = @()
+    if (-not ($state.LoggingModule.Installed -and $state.LoggingModule.Enabled)) {
+        $scopes += [pscustomobject]@{ Id = 'IIS HTTP Logging module'; Status = 'Blocked'; Missing = @('HttpLoggingModule'); Diagnostic = "The IIS HTTP Logging role service is not $(if ($state.LoggingModule.Installed) { 'enabled' } else { 'installed' }) (HttpLoggingModule), so IIS writes no W3C logs. Install it with 'Install-WindowsFeature Web-Http-Logging' or the DISM feature IIS-HttpLogging; WELA does not install Windows features." }
+    }
+    $mode = [string]$state.CentralLogFileMode
+    if ($mode -eq 'CentralBinary') {
+        $scopes += [pscustomobject]@{ Id = 'Central logging'; Status = 'Blocked'; Missing = @('centralLogFileMode=Site or CentralW3C'); Diagnostic = 'Central binary logging writes no W3C text logs. Changing centralLogFileMode changes where every site logs, so WELA leaves it to you.' }
+    } elseif ($mode -eq 'CentralW3C') {
+        $missing = @(Get-WelaIisLogFileMissing $state.CentralW3C)
+        $scopes += [pscustomobject]@{ Id = 'Central W3C log'; Status = $(if ($missing.Count) { 'ChangeRequired' } else { 'AlreadyCompliant' }); Missing = $missing; Diagnostic = 'One central W3C log for all sites.' }
+    } elseif ($mode -eq 'Site') {
+        $missing = @(Get-WelaIisLogFileMissing $state.SiteDefaults)
+        $scopes += [pscustomobject]@{ Id = 'Site defaults'; Status = $(if ($missing.Count) { 'ChangeRequired' } else { 'AlreadyCompliant' }); Missing = $missing; Diagnostic = 'Inherited by sites without their own logFile values.' }
+        foreach ($site in $state.Sites) {
+            $missing = @(Get-WelaIisLogFileMissing $site.LogFile)
+            $status = if (-not $missing.Count) { 'AlreadyCompliant' } elseif (-not $site.Explicit.Count) { 'FollowsSiteDefaults' } else { 'ChangeRequired' }
+            $scopes += [pscustomobject]@{ Id = "Site '$($site.Name)'"; Site = $site.Name; Status = $status; Missing = $missing; Diagnostic = $(if ($site.Explicit.Count) { "Own logFile values: $($site.Explicit -join ', ')" } else { 'Follows the site defaults.' }) }
+        }
+    } else {
+        $scopes += [pscustomobject]@{ Id = 'Central logging'; Status = 'Unknown'; Missing = @(); Diagnostic = "Unknown centralLogFileMode '$mode'." }
+    }
+    foreach ($entry in $state.HttpLogging) {
+        if ($entry.ModuleDisabled) {
+            $scopes += [pscustomobject]@{ Id = "IIS HTTP Logging module for '$($entry.Path)'"; Status = 'Blocked'; Missing = @('HttpLoggingModule'); Diagnostic = 'HttpLoggingModule is disabled for this application. Check its effective system.webServer/modules configuration.' }
+        }
+        # Equal values do not establish inheritance. Recheck affected applications
+        # after configuring the server and any parent applications.
+        $ok = Test-WelaIisHttpLogging $entry
+        $status = if ($ok) { 'AlreadyCompliant' } else { 'ChangeRequired' }
+        $scopes += [pscustomobject]@{ Id = $(if ($entry.Path) { "Request logging for '$($entry.Path)'" } else { 'Request logging (server)' }); App = $entry.Path; Status = $status; Missing = @(if (-not $ok) { 'dontLog=false, selectiveLogging=LogAll' }); Diagnostic = "dontLog=$($entry.dontLog), selectiveLogging=$($entry.selectiveLogging)" }
+    }
+    $status = if (@($scopes | Where-Object { $_.Status -in @('Unknown', 'Blocked') }).Count) { 'Blocked' } else { 'Read' }
+    $required = if ($mode -eq 'CentralW3C') { $script:WelaIisCentralW3cFields } else { $script:WelaIisW3cFields }
+    [pscustomobject]@{ Status = $status; State = $state; Scopes = $scopes; Diagnostic = "Required W3C fields: $($required -join ', ')." }
+}
+
+function Get-WelaIisRuleReadiness {
+    param($AuditPolicy, $Sacl, $W3c)
+    foreach ($rule in $script:WelaIisRules) {
+        $missing = @(); $state = $null
+        if ($null -eq $AuditPolicy) {
+            if ($Sacl.Status -eq 'NotInstalled') { $state = 'NotApplicable' }
+            else { $missing += $Sacl.Diagnostic }
+        } elseif ($rule.Needs -in @('FileSystem', 'Registry')) {
+            if ($AuditPolicy.Error) { $missing += "Audit policy could not be read: $($AuditPolicy.Error)" }
+            else {
+                if ($AuditPolicy.Precedence.State -ne 'Enabled') { $missing += 'SCENoApplyLegacyAuditPolicy=1 (subcategory audit policy takes precedence)' }
+                if (-not ($AuditPolicy.($rule.Needs) -band 1)) { $missing += "$(if ($rule.Needs -eq 'FileSystem') { 'File System' } else { 'Registry' }) success auditing" }
+            }
+            $targets = @($Sacl.Targets | Where-Object { $_.Rule -eq $rule.Id })
+            if ($Sacl.Status -eq 'Unknown' -and -not $targets.Count) { $missing += "SACL targets could not be listed: $($Sacl.Diagnostic)" }
+            elseif (-not $targets.Count) { $state = 'NotApplicable'; $missing = @() }
+            foreach ($target in $targets) { if ($target.Status -ne 'AlreadyCompliant') { $missing += "Audit entry on $($target.Display)$(if ($target.Status -eq 'Unknown') { ' (unreadable)' })" } }
+        } else {
+            if ($W3c.Status -eq 'NotInstalled') { $state = 'NotApplicable' }
+            elseif ($W3c.Status -eq 'Unknown') { $missing += "IIS logging could not be read: $($W3c.Diagnostic)" }
+            foreach ($scope in @($W3c.Scopes)) {
+                if ($scope.Status -in @('AlreadyCompliant', 'FollowsSiteDefaults')) { continue }
+                if ($scope.Status -in @('Blocked', 'Unknown')) { $missing += "$($scope.Id): $($scope.Diagnostic)"; continue }
+                # A field this rule does not read is not reported against it; other settings always are.
+                $relevant = @($scope.Missing | Where-Object { $script:WelaIisCentralW3cFields -notcontains $_ -or $rule.Fields -contains $_ })
+                if ($relevant.Count) { $missing += "$($scope.Id): $($relevant -join ', ')" }
+            }
+        }
+        if (-not $state) { $state = $(if ($missing.Count) { 'Missing' } else { 'Ready' }) }
+        [pscustomobject]@{ Id = $rule.Id; Title = $rule.Title; Cve = $rule.Cve; Source = $rule.Source; State = $state; Missing = $missing }
+    }
+}
+
+function Get-WelaIisAuditPlan {
+    param($HostState = (Get-WelaIisHostState))
+    if ($HostState.Status -eq 'Installed') {
+        $policy = Get-WelaIisAuditPolicyState
+        $sacl = Get-WelaIisSaclPlan
+        $w3c = Get-WelaIisW3cPlan
+    } else {
+        $policy = $null
+        $sacl = [pscustomobject]@{ Status = $HostState.Status; Targets = @(); Diagnostic = $HostState.Diagnostic }
+        $w3c = [pscustomobject]@{ Status = $HostState.Status; Scopes = @(); Diagnostic = $HostState.Diagnostic }
+    }
+    [pscustomobject]@{ HostState = $HostState; AuditPolicy = $policy; Sacl = $sacl; W3c = $w3c; Rules = @(Get-WelaIisRuleReadiness $policy $sacl $w3c) }
+}
+
+function Write-WelaIisLine {
+    param([string]$Status, [string]$Text, [int]$Indent = 2)
+    $color = switch ($Status) { 'OK' { 'Green' } 'READY' { 'Green' } 'MISSING' { 'Red' } 'N/A' { 'Gray' } 'FOLLOWS' { 'Gray' } default { 'DarkYellow' } }
+    Write-Host "$(' ' * $Indent)[$Status] $Text" -ForegroundColor $color
+}
+
+function Write-WelaIisReport {
+    param($Plan, [switch]$SummarizeApplications)
+    if ($Plan.HostState.Status -ne 'Installed') {
+        Write-WelaIisLine $(if ($Plan.HostState.Status -eq 'NotInstalled') { 'N/A' } else { 'UNKNOWN' }) $Plan.HostState.Diagnostic
+        return
+    }
+    $maskText = { param($mask) switch ($mask) { 0 { 'No Auditing' } 1 { 'Success' } 2 { 'Failure' } 3 { 'Success and Failure' } default { 'Unknown' } } }
+    Write-Host 'Audit policy:'
+    $policy = $Plan.AuditPolicy
+    if ($policy.Error) { Write-WelaIisLine 'UNKNOWN' "Audit policy could not be read: $($policy.Error)" }
+    else {
+        $p = $policy.Precedence
+        Write-WelaIisLine $(switch ($p.State) { 'Enabled' { 'OK' } 'Unknown' { 'UNKNOWN' } default { 'MISSING' } }) "SCENoApplyLegacyAuditPolicy=1 (current: $(if ($p.State -eq 'NotConfigured') { 'not set' } else { "$($p.Type) $($p.Value)" }))"
+        Write-WelaIisLine $(if ($policy.FileSystem -band 1) { 'OK' } else { 'MISSING' }) "File System success auditing (current: $(& $maskText $policy.FileSystem))"
+        Write-WelaIisLine $(if ($policy.Registry -band 1) { 'OK' } else { 'MISSING' }) "Registry success auditing (current: $(& $maskText $policy.Registry))"
+    }
+    Write-Host ''
+    Write-Host 'Audit entries (SACLs) for Everyone, success:'
+    if ($Plan.Sacl.Status -eq 'NotInstalled') { Write-WelaIisLine 'N/A' $Plan.Sacl.Diagnostic }
+    elseif (-not @($Plan.Sacl.Targets).Count) { Write-WelaIisLine $(if ($Plan.Sacl.Status -eq 'Unknown') { 'UNKNOWN' } else { 'N/A' }) $(if ($Plan.Sacl.Status -eq 'Unknown') { $Plan.Sacl.Diagnostic } else { 'No ASP.NET AutoGenKeys key or aspnet_webadmin default.aspx exists on this host.' }) }
+    foreach ($row in @($Plan.Sacl.Targets)) {
+        Write-WelaIisLine $(switch ($row.Status) { 'AlreadyCompliant' { 'OK' } 'ChangeRequired' { 'MISSING' } default { 'UNKNOWN' } }) "$($row.Display) ($($row.Rights))"
+        if ($row.Diagnostic) { Write-Host "      $($row.Diagnostic)" }
+    }
+    Write-Host ''
+    Write-Host 'IIS W3C logging:'
+    if ($Plan.W3c.Status -eq 'NotInstalled') { Write-WelaIisLine 'N/A' 'IIS is not installed.' }
+    elseif (-not @($Plan.W3c.Scopes).Count) { Write-WelaIisLine 'UNKNOWN' "IIS logging could not be read: $($Plan.W3c.Diagnostic)" }
+    $applications = 0
+    $affected = 0
+    foreach ($scope in @($Plan.W3c.Scopes)) {
+        if ($SummarizeApplications -and $scope.App -and $scope.Status -in @('AlreadyCompliant', 'ChangeRequired')) {
+            $applications++
+            if ($scope.Status -eq 'ChangeRequired') { $affected++ }
+            continue
+        }
+        switch ($scope.Status) {
+            'AlreadyCompliant' { Write-WelaIisLine 'OK' $scope.Id }
+            'FollowsSiteDefaults' { Write-WelaIisLine 'FOLLOWS' "$($scope.Id): uses the site defaults" }
+            'ChangeRequired' { Write-WelaIisLine 'MISSING' "$($scope.Id): $(@($scope.Missing) -join ', ')" }
+            default { Write-WelaIisLine $(if ($scope.Status -eq 'Blocked') { 'BLOCKED' } else { 'UNKNOWN' }) "$($scope.Id): $($scope.Diagnostic)" }
+        }
+    }
+    if ($applications) {
+        if ($affected) { Write-WelaIisLine 'MISSING' "Request logging needs attention for $affected of $applications IIS applications. Run Audit for the individual settings." }
+        else { Write-WelaIisLine 'OK' "Request logging settings for all IIS applications ($applications)" }
+    }
+    Write-Host ''
+    Write-Host 'Detection rules:'
+    foreach ($rule in @($Plan.Rules)) {
+        Write-WelaIisLine $(switch ($rule.State) { 'Ready' { 'READY' } 'NotApplicable' { 'N/A' } default { 'MISSING' } }) "$($rule.Title) ($($rule.Source), $($rule.Cve))"
+        # In Configure the settings are already listed above. Do not repeat every
+        # application under each rule. The final verification still lists failures.
+        if ($SummarizeApplications) { continue }
+        foreach ($item in @($rule.Missing)) { Write-Host "      - $item" -ForegroundColor DarkGray }
+    }
+    Write-Host ''
+}
+
+function Add-WelaIisResult {
+    param($Results, [string]$Id, [string]$Status, [string]$Detail, [string]$Application)
+    $Results.Add([pscustomobject]@{ Id = $Id; Status = $Status; Detail = $Detail; Application = $Application })
+    if ($Application -and $Status -in @('Applied', 'AlreadyCompliant')) { return }
+    $label = switch ($Status) { 'Applied' { 'OK' } 'AlreadyCompliant' { 'SKIPPED' } 'Blocked' { 'BLOCKED' } default { 'ERROR' } }
+    $color = switch ($Status) { 'Applied' { 'Green' } 'AlreadyCompliant' { 'Yellow' } 'Blocked' { 'DarkYellow' } default { 'Red' } }
+    Write-Host "[$label] $Id : $Detail" -ForegroundColor $color
+}
+
+function Set-WelaIisAuditPolicy {
+    # With -Describe, returns the planned changes without making them.
+    param($Plan, $Results, [switch]$Describe, $Backup)
+    $policy = $Plan.AuditPolicy
+    if ($policy.Error) {
+        if (-not $Describe) { Add-WelaIisResult $Results 'Audit policy' 'Failed' "Audit policy could not be read: $($policy.Error)" }
+        return
+    }
+    if ($policy.Precedence.State -eq 'Unknown') {
+        # An unexpected value is left alone, and the subcategories are not changed because a
+        # legacy category policy may still override them.
+        if (-not $Describe) { Add-WelaIisResult $Results 'SCENoApplyLegacyAuditPolicy' 'Failed' "Unexpected value ($($policy.Precedence.Type) $($policy.Precedence.Value)) left unchanged; File System and Registry auditing were not changed." }
+        return
+    }
+    if ($policy.Precedence.State -ne 'Enabled') {
+        if ($Describe) { 'Set SCENoApplyLegacyAuditPolicy=1, so that legacy category audit policy cannot override subcategory policy' }
+        else {
+            try {
+                $fresh = Get-WelaIisPrecedence
+                if ($fresh.State -eq 'Unknown') { throw "it changed to an unexpected value ($($fresh.Type) $($fresh.Value))" }
+                if ($fresh.State -eq 'Enabled') { Add-WelaIisResult $Results 'SCENoApplyLegacyAuditPolicy' 'AlreadyCompliant' 'Already 1' }
+                else {
+                    Start-WelaIisChange $Backup 'Precedence' $fresh.State
+                    Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name SCENoApplyLegacyAuditPolicy -Value 1 -Type DWord -ErrorAction Stop
+                    if ((Get-WelaIisPrecedence).State -ne 'Enabled') { throw 'the value did not read back as 1' }
+                    Add-WelaIisResult $Results 'SCENoApplyLegacyAuditPolicy' 'Applied' "Set to 1 (was $(if ($fresh.State -eq 'NotConfigured') { 'not set' } else { $fresh.Value }))"
+                }
+            } catch {
+                Add-WelaIisResult $Results 'SCENoApplyLegacyAuditPolicy' 'Failed' "$_; File System and Registry auditing were not changed."
+                return
+            }
+        }
+    }
+    foreach ($subcategory in @(@{ Name = 'File System'; Guid = $script:WelaIisFileSystemGuid; Mask = $policy.FileSystem }, @{ Name = 'Registry'; Guid = $script:WelaIisRegistryGuid; Mask = $policy.Registry })) {
+        if ($subcategory.Mask -band 1) { continue }
+        if ($Describe) { "Enable $($subcategory.Name) success auditing (failure auditing is left as it is)"; continue }
+        $id = "$($subcategory.Name) success auditing"
+        try {
+            $mask = Get-WelaIisAuditPolicyMask -Guid $subcategory.Guid
+            if ($mask -band 1) { Add-WelaIisResult $Results $id 'AlreadyCompliant' 'Already enabled'; continue }
+            # A policy refresh can change precedence during confirmation or between writes.
+            if ((Get-WelaIisPrecedence).State -ne 'Enabled') {
+                throw 'Audit precedence is no longer enabled.'
+            }
+            Start-WelaIisChange $Backup ($subcategory.Name -replace ' ', '') $mask
+        } catch {
+            Add-WelaIisResult $Results $id 'Failed' "Cannot verify audit policy. $_ Stopped before changing further subcategories."
+            return
+        }
+        try {
+            Invoke-WelaIisAuditpol -Guid $subcategory.Guid
+            if (-not ((Get-WelaIisAuditPolicyMask -Guid $subcategory.Guid) -band 1)) { throw 'success auditing did not read back as enabled' }
+            Add-WelaIisResult $Results $id 'Applied' 'Enabled'
+        } catch { Add-WelaIisResult $Results $id 'Failed' "$_" }
+    }
+}
+
+function Set-WelaIisSacls {
+    param($Plan, $Results, [switch]$Describe, $Backup)
+    $sacl = $Plan.Sacl
+    if ($sacl.Status -eq 'Unknown' -and -not @($sacl.Targets).Count) {
+        if (-not $Describe) { Add-WelaIisResult $Results 'Audit entries' 'Failed' "SACL targets could not be listed: $($sacl.Diagnostic)" }
+        return
+    }
+    foreach ($row in @($sacl.Targets)) {
+        if ($row.Status -eq 'AlreadyCompliant') { continue }
+        if ($row.Status -ne 'ChangeRequired') {
+            if (-not $Describe) { Add-WelaIisResult $Results $row.Display 'Failed' $row.Diagnostic }
+            continue
+        }
+        if ($Describe) { "Add an Everyone success audit entry ($($row.Rights)) to $($row.Display)"; continue }
+        try {
+            $added = Add-WelaIisSaclAce $row $Backup
+            if (-not (Test-WelaIisSaclCompliant @(Read-WelaIisSaclAces $row) $row)) { throw 'the audit entry did not read back' }
+            if ($added) { Add-WelaIisResult $Results $row.Display 'Applied' "Everyone success audit entry added ($($row.Rights)); owner, DACL and existing audit entries are kept" }
+            else { Add-WelaIisResult $Results $row.Display 'AlreadyCompliant' 'The audit entry is already present' }
+        } catch { Add-WelaIisResult $Results $row.Display 'Failed' "$_" }
+    }
+}
+
+function Get-WelaIisMergedFlags {
+    param([string]$Current, [string[]]$Required)
+    $flags = @(ConvertTo-WelaIisFlagList $Current)
+    foreach ($field in $Required) { if ($flags -notcontains $field) { $flags += $field } }
+    return ($flags -join ',')
+}
+
+function Get-WelaIisLogFileArguments {
+    param([string]$Prefix, $LogFile)
+    $arguments = @()
+    if ([string]$LogFile.logFormat -ne 'W3C') { $arguments += "/$Prefix.logFormat:W3C" }
+    if ([string]$LogFile.enabled -ne 'true') { $arguments += "/$Prefix.enabled:true" }
+    if ($LogFile.logTargetW3C -and (ConvertTo-WelaIisFlagList $LogFile.logTargetW3C) -notcontains 'File') { $arguments += "/$Prefix.logTargetW3C:$(Get-WelaIisMergedFlags $LogFile.logTargetW3C @('File'))" }
+    $merged = Get-WelaIisMergedFlags $LogFile.logExtFileFlags $LogFile.RequiredFields
+    if ($merged -ne ((ConvertTo-WelaIisFlagList $LogFile.logExtFileFlags) -join ',')) { $arguments += "/$Prefix.logExtFileFlags:$merged" }
+    return $arguments
+}
+
+function Get-WelaIisScopeState {
+    # Recheck only this scope. A full inventory here would enumerate every application
+    # again before and after each write.
+    param($Scope)
+    if ($Scope.PSObject.Properties['App']) {
+        if ($Scope.App) {
+            $apps = (Read-WelaIisAppcmdXml @('list', 'app', $Scope.App)).SelectNodes('//APP')
+            $found = @($apps | Where-Object { $_.GetAttribute('APP.NAME') -ceq $Scope.App })
+            if ($found.Count -ne 1) { throw "Application '$($Scope.App)' no longer exists or is not unique." }
+        }
+        return [pscustomobject]@{ HttpLogging = Read-WelaIisHttpLogging $Scope.App }
+    }
+    $current = Read-WelaIisCentralLog
+    $expected = if ($Scope.Id -eq 'Central W3C log') { 'CentralW3C' } else { 'Site' }
+    if ($current.Mode -ne $expected) { throw "centralLogFileMode changed to '$($current.Mode)'; run Audit again." }
+    if ($expected -eq 'CentralW3C') { return [pscustomobject]@{ LogFile = $current.LogFile } }
+    $defaults = Read-WelaIisSiteDefaults
+    if ($Scope.Id -eq 'Site defaults') { return [pscustomobject]@{ LogFile = $defaults } }
+    $site = @(Read-WelaIisSites $defaults $Scope.Site)
+    if ($site.Count -ne 1) { throw "Site '$($Scope.Site)' no longer exists or is not unique." }
+    return [pscustomobject]@{ LogFile = $site[0].LogFile }
+}
+
+function Test-WelaIisScopeCompliant {
+    param($State)
+    if ($State.PSObject.Properties['HttpLogging']) { return (Test-WelaIisHttpLogging $State.HttpLogging) }
+    return (@(Get-WelaIisLogFileMissing $State.LogFile).Count -eq 0)
+}
+
+function Get-WelaIisBackupDirectory {
+    # ProgramData permits ordinary users to create subdirectories. Create with the
+    # final ACL atomically and reject a pre-created directory we cannot trust.
+    param([switch]$Create, [switch]$AllowMissing)
+    $path = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'WELA-IisAuditing'
+    $directory = [IO.DirectoryInfo]::new($path)
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    if (-not $directory.Exists) {
+        if ($AllowMissing -and -not (Test-Path -LiteralPath $path -ErrorAction Stop)) { return }
+        if (-not $Create) { throw "No WELA IIS backup directory found at $path." }
+        if ($PSVersionTable.PSEdition -eq 'Desktop') { $directory.Create($acl) }
+        else { [IO.FileSystemAclExtensions]::Create($directory, $acl) }
+        $directory.Refresh()
+    }
+    $actual = Get-Acl -LiteralPath $path -ErrorAction Stop
+    if (($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544' -or
+        $actual.GetSecurityDescriptorSddlForm('Access') -cne $acl.GetSecurityDescriptorSddlForm('Access')) {
+        throw "Unsafe backup directory $path. A local directory owned by Administrators with access restricted to SYSTEM and Administrators is required."
+    }
+    return $path
+}
+
+function Write-WelaIisBackupFile {
+    # Separate, immutable files. A partial run must never overwrite its pre-change state.
+    param([string]$Id, [ValidateSet('before','after')]$Stage, $Data)
+    $ErrorActionPreference = 'Stop'
+    if ($Id -cnotmatch $script:WelaIisBackupPattern) { throw 'Invalid IIS backup ID.' }
+    $path = Join-Path (Get-WelaIisBackupDirectory -Create) "$Id.$Stage"
+    $json = ConvertTo-Json -InputObject $Data -Depth 8 -Compress
+    $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.iis-auditing.v1.$Id.$Stage")
+    Add-Type -AssemblyName System.Security
+    $bytes = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($json), $entropy, 'LocalMachine')
+    # Publish only a verified complete file. A crash leaves at most an ignored
+    # .pending file and cannot turn an interrupted run into a corrupt receipt.
+    $temp = "$path.pending"
+    $file = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+    try {
+        try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+        if ((Read-WelaIisBackupFile $Id $Stage -VerifyPending) -cne $json) { throw "Backup verification failed for $path." }
+        [IO.File]::Move($temp, $path)
+    } catch {
+        [IO.File]::Delete($temp)
+        throw
+    }
+}
+
+function Read-WelaIisBackupFile {
+    param([string]$Id, [ValidateSet('before','after')]$Stage, [switch]$VerifyPending)
+    $ErrorActionPreference = 'Stop'
+    if ($Id -cnotmatch $script:WelaIisBackupPattern) { throw 'Invalid IIS backup ID.' }
+    $path = Join-Path (Get-WelaIisBackupDirectory) "$Id.$Stage"
+    if ($VerifyPending) { $path += '.pending' }
+    if ($Stage -eq 'after' -and -not (Test-Path -LiteralPath $path)) { return }
+    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing a redirected backup at $path." }
+    $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.iis-auditing.v1.$Id.$Stage")
+    Add-Type -AssemblyName System.Security
+    $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($path), $entropy, 'LocalMachine')
+    $json = [Text.Encoding]::UTF8.GetString($bytes)
+    if ($VerifyPending) { return $json }
+    return (ConvertFrom-Json -InputObject $json)
+}
+
+function Test-WelaIisLocalConfig {
+    # AppCmd's local backup cannot guarantee coverage for shared or external sections.
+    $config = Join-Path $env:SystemRoot 'System32\inetsrv\config'
+    foreach ($name in @('redirection.config', 'applicationHost.config')) {
+        $xml = [Xml.XmlDocument]::new()
+        $xml.XmlResolver = $null
+        $xml.Load((Join-Path $config $name))
+        $redirect = $xml.SelectSingleNode('/configuration/configurationRedirection')
+        if (($redirect -and $redirect.GetAttribute('enabled') -in @('true', '1')) -or
+            $xml.SelectSingleNode('//system.applicationHost/sites[@configSource] | //system.applicationHost/log[@configSource] | //system.webServer/httpLogging[@configSource]')) {
+            throw 'IIS uses shared configuration or external logging sections. A local AppCmd backup cannot cover these settings.'
+        }
+    }
+}
+
+function Get-WelaIisConfigFingerprint {
+    # Compare every file in this AppCmd backup, including non-logging configuration
+    # that a server-wide restore could overwrite.
+    param([string]$Id, [switch]$Saved)
+    $ErrorActionPreference = 'Stop'
+    $root = Join-Path $env:SystemRoot 'System32\inetsrv'
+    $directory = Join-Path $root "backup\$Id"
+    if ([IO.File]::GetAttributes($directory) -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected IIS backup directory.' }
+    $names = @(Get-ChildItem -LiteralPath $directory -Force | Sort-Object Name | ForEach-Object {
+        if ($_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsupported IIS backup entry: $($_.Name)" }
+        $_.Name
+    })
+    if ($names -notcontains 'applicationHost.config') { throw 'IIS backup lacks applicationHost.config.' }
+    $hashes = foreach ($name in $names) {
+        $folder = if ($Saved) { $directory } elseif ($name -in @('MetaBase.xml','MBSchema.xml')) { $root } else { Join-Path $root 'config' }
+        $file = Join-Path $folder $name
+        if ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing redirected IIS file $file." }
+        "$name=$((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash)"
+    }
+    return ($hashes -join '|')
+}
+
+function New-WelaIisBackup {
+    param($Plan, [string[]]$Control)
+    $ErrorActionPreference = 'Stop'
+    $id = 'WELA-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture) + '-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $items = @()
+    $policy = $Plan.AuditPolicy
+    if ($Control -contains 'AuditPolicy' -and -not $policy.Error -and $policy.Precedence.State -ne 'Unknown') {
+        $current = Get-WelaIisAuditPolicyState
+        if ($current.Error -or $current.Precedence.State -ne $policy.Precedence.State -or
+            $current.FileSystem -ne $policy.FileSystem -or $current.Registry -ne $policy.Registry) {
+            throw 'Audit policy changed during confirmation or could not be read. Run Audit again.'
+        }
+        if ($policy.Precedence.State -ne 'Enabled') {
+            $items += [pscustomobject]@{ Group = 'AuditPolicy'; Key = 'Precedence'; Before = $policy.Precedence.State; After = 'Enabled' }
+        }
+        foreach ($key in @('FileSystem', 'Registry')) {
+            if (-not ($policy.$key -band 1)) {
+                $items += [pscustomobject]@{ Group = 'AuditPolicy'; Key = $key; Before = $policy.$key; After = ($policy.$key -bor 1) }
+            }
+        }
+    }
+    if ($Control -contains 'Sacl') {
+        foreach ($target in @($Plan.Sacl.Targets | Where-Object Status -eq 'ChangeRequired')) {
+            $change = Get-WelaIisSaclChange $target
+            if ($change.Before -cne $change.After) {
+                $items += [pscustomobject]@{ Group = 'Sacl'; Key = $target.NativeName; Before = $change.Before; After = $change.After }
+            }
+        }
+    }
+    if ($Control -contains 'W3cLogging' -and @($Plan.W3c.Scopes | Where-Object Status -eq 'ChangeRequired').Count) {
+        Test-WelaIisLocalConfig
+        $null = Invoke-WelaIisAppcmd -Arguments @('add', 'backup', $id)
+        $saved = Get-WelaIisConfigFingerprint $id -Saved
+        if ($saved -cne (Get-WelaIisConfigFingerprint $id)) { throw "IIS backup $id differs from the active configuration." }
+        $items += [pscustomobject]@{ Group = 'W3cLogging'; Key = 'IIS'; Before = $saved; After = $null }
+        Write-Host "[OK] IIS configuration backup '$id' (IIS only: appcmd restore backup $id)" -ForegroundColor Green
+        Write-Host '[WARN] Restoring the IIS backup stops IIS and reverts server-wide IIS configuration.' -ForegroundColor Yellow
+    }
+    $backup = [pscustomobject]@{ Id = $id; Items = $items; Started = @() }
+    if ($items.Count) {
+        Write-WelaIisBackupFile $id before $backup
+        Write-Host "[OK] Verified backup: $id" -ForegroundColor Green
+        Write-Host "Restore with: .\WELA.ps1 iis-auditing -IisAuditAction Restore -IisAuditBackup $id"
+    }
+    return $backup
+}
+
+function Start-WelaIisChange {
+    # Include a failed write in rollback even if it failed during readback. Exclude
+    # changes made by someone else after confirmation and skipped by Configure.
+    param($Backup, [string]$Key, $Current)
+    $item = @($Backup.Items | Where-Object Key -CEQ $Key)
+    if ($item.Count -ne 1 -or $item[0].Before -cne $Current) {
+        throw "$Key changed since backup or has no verified backup. Run Audit again."
+    }
+    $Backup.Started += $Key
+}
+
+function Complete-WelaIisBackup {
+    param($Backup)
+    if (-not $Backup.Items.Count) { return }
+    $hash = if ($Backup.Started -contains 'IIS') { Get-WelaIisConfigFingerprint $Backup.Id }
+    Write-WelaIisBackupFile $Backup.Id after ([pscustomobject]@{ Started = $Backup.Started; IisFingerprint = $hash })
+}
+
+function Test-WelaIisRestoreRequired {
+    # Accept only the original value or the value WELA wrote. Never pass a path,
+    # native object type or audit-policy GUID from a file to a privileged writer.
+    param($Item, [string]$Id)
+    $current = switch ($Item.Group) {
+        'AuditPolicy' {
+            switch ($Item.Key) {
+                'Precedence' { (Get-WelaIisPrecedence).State }
+                'FileSystem' { Get-WelaIisAuditPolicyMask $script:WelaIisFileSystemGuid }
+                'Registry'   { Get-WelaIisAuditPolicyMask $script:WelaIisRegistryGuid }
+                default { throw 'Invalid audit policy backup entry.' }
+            }
+        }
+        'Sacl' { (Get-WelaIisSaclChange $Item.Target).Before }
+        'W3cLogging' {
+            if ((Get-WelaIisConfigFingerprint $Id -Saved) -cne $Item.Before) { throw "The AppCmd backup $Id has changed." }
+            Get-WelaIisConfigFingerprint $Id
+        }
+        default { throw 'Invalid backup group.' }
+    }
+    if ($null -eq $current) { throw "Cannot read $($Item.Key)." }
+    if ($Item.Before -ceq $current) { return $false }
+    if ($null -eq $Item.After -or $Item.After -cne $current) {
+        throw "Cannot verify $($Item.Key) against the post-change state. Review later changes before restoring. Use -IisAuditControl to restore unaffected groups separately."
+    }
+    return $true
+}
+
+function Restore-WelaIisBackup {
+    param([string]$Id, [string[]]$Control, [switch]$Auto)
+    $ErrorActionPreference = 'Stop'
+    $writes = 0
+    try {
+        $backup = Read-WelaIisBackupFile $Id before
+        $receipt = Read-WelaIisBackupFile $Id after
+        if ($backup.Id -cne $Id -or -not $backup.Items.Count) { throw 'Invalid backup.' }
+        if (-not $receipt) {
+            Write-Host '[WARN] The run was interrupted. Only Windows settings matching the original plan can be reverted. Review the AppCmd backup separately.' -ForegroundColor Yellow
+            if ($Auto) { throw 'An interrupted run requires interactive review.' }
+        }
+        $items = @($backup.Items | Where-Object {
+            (-not $Control.Count -or $Control -contains $_.Group) -and
+            (-not $receipt -or $receipt.Started -ccontains $_.Key)
+        })
+        if (-not $items.Count) { throw 'This backup contains no attempted changes for the selected controls.' }
+        if (@($items | Where-Object Group -eq 'Sacl').Count) {
+            $privilege = Enable-WelaPrivilege -Privileges @('SeSecurityPrivilege')
+            if (-not $privilege['SeSecurityPrivilege']) { throw 'SeSecurityPrivilege is required to restore the audit entries.' }
+            $targets = @(Get-WelaIisSaclTargets)
+        }
+        # Restore policy precedence last. Check every selected item before changing any.
+        [array]::Reverse($items)
+        $pending = @(foreach ($item in $items) {
+            if ($item.Group -eq 'Sacl') {
+                $match = @($targets | Where-Object NativeName -CEQ $item.Key)
+                if ($match.Count -ne 1) { throw "Missing or ambiguous audit target: $($item.Key)" }
+                $item | Add-Member -NotePropertyName Target -NotePropertyValue $match[0]
+            } elseif ($item.Group -eq 'W3cLogging') {
+                $item.After = $receipt.IisFingerprint
+            }
+            if (Test-WelaIisRestoreRequired $item $Id) { $item }
+        })
+        if (-not $pending.Count) {
+            Write-Host "The selected settings already match $Id. Nothing to restore."
+            return $true
+        }
+        Write-Host "Restore from $Id on this computer:"
+        foreach ($item in $pending) { Write-Host "  - $($item.Group) / $($item.Key)" }
+        if (@($pending | Where-Object Group -eq 'W3cLogging').Count) {
+            Write-Host '[WARN] AppCmd restore stops IIS and reverts the server-wide IIS configuration. Schedule a maintenance window.' -ForegroundColor Yellow
+        }
+        Write-Host '[WARN] Restoring previous settings may reduce audit coverage.' -ForegroundColor Yellow
+        if (-not $Auto) {
+            if ((Read-Host 'Restore these settings? (y/N)') -ne 'y') {
+                Write-Host 'Restore cancelled. Nothing was changed.'
+                return $true
+            }
+            # Consent may take minutes. Check the entire plan again before even
+            # the first write, especially before the disruptive IIS restore.
+            foreach ($item in $items) {
+                if ((Test-WelaIisRestoreRequired $item $Id) -ne ($pending -contains $item)) {
+                    throw 'The restore plan changed during confirmation. Review it again.'
+                }
+            }
+        }
+        foreach ($item in $pending) {
+            if (-not (Test-WelaIisRestoreRequired $item $Id)) { continue }
+            $writes++
+            switch ($item.Group) {
+                'W3cLogging' { $null = Invoke-WelaIisAppcmd -Arguments @('restore', 'backup', $Id) }
+                'Sacl' { Set-WelaIisSaclImage $item.Target $item.Before }
+                'AuditPolicy' {
+                    switch ($item.Key) {
+                        'FileSystem' { Invoke-WelaIisAuditpol $script:WelaIisFileSystemGuid -DisableSuccess }
+                        'Registry'   { Invoke-WelaIisAuditpol $script:WelaIisRegistryGuid -DisableSuccess }
+                        'Precedence' {
+                            $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
+                            if ($item.Before -eq 'NotConfigured') {
+                                Remove-ItemProperty -LiteralPath $key -Name SCENoApplyLegacyAuditPolicy -ErrorAction Stop
+                            } elseif ($item.Before -eq 'Disabled') {
+                                Set-ItemProperty -LiteralPath $key -Name SCENoApplyLegacyAuditPolicy -Value 0 -Type DWord -ErrorAction Stop
+                            } else { throw 'Invalid prior audit precedence.' }
+                        }
+                    }
+                }
+            }
+            if (Test-WelaIisRestoreRequired $item $Id) { throw "Restore verification failed for $($item.Key)." }
+            Write-Host "[OK] Restored $($item.Key)" -ForegroundColor Green
+        }
+        foreach ($item in $items) {
+            if (Test-WelaIisRestoreRequired $item $Id) { throw "Final verification failed for $($item.Key)." }
+        }
+        Write-Host '[OK] Verified the selected settings against the backup.' -ForegroundColor Green
+        return $true
+    } catch {
+        $status = if ($writes) { 'Some settings may already have been restored. The backup is retained.' } else { 'Nothing was changed.' }
+        Write-Host "[ERROR] Restore failed. $_ $status" -ForegroundColor Red
+        return $false
+    }
+}
+
+function Set-WelaIisW3cLogging {
+    param($Plan, $Results, [switch]$Describe, $Backup)
+    $w3c = $Plan.W3c
+    if ($w3c.Status -eq 'NotInstalled') { return }
+    if (-not @($w3c.Scopes).Count) {
+        if (-not $Describe) { Add-WelaIisResult $Results 'IIS logging' 'Failed' "IIS logging could not be read: $($w3c.Diagnostic)" }
+        return
+    }
+    foreach ($scope in @($w3c.Scopes)) {
+        if ($scope.Status -in @('AlreadyCompliant', 'FollowsSiteDefaults')) { continue }
+        if ($scope.Status -ne 'ChangeRequired') {
+            if (-not $Describe) { Add-WelaIisResult $Results $scope.Id $(if ($scope.Status -eq 'Blocked') { 'Blocked' } else { 'Failed' }) $scope.Diagnostic }
+            continue
+        }
+        if ($Describe) {
+            # Application settings are conditional on their parents and are grouped in the preview.
+            if ($scope.App) { continue }
+            if ($scope.PSObject.Properties['App']) { "IIS $($scope.Id): set dontLog=false, selectiveLogging=LogAll" }
+            else { "IIS $($scope.Id): $(@($scope.Missing) -join ', ') (other log fields are kept)" }
+            continue
+        }
+        try {
+            $fresh = Get-WelaIisScopeState $scope
+            if (Test-WelaIisScopeCompliant $fresh) { Add-WelaIisResult $Results $scope.Id 'AlreadyCompliant' 'Already configured' -Application $scope.App; continue }
+            if ($scope.Id -eq 'Central W3C log') {
+                $arguments = @('set', 'config', '-section:system.applicationHost/log') + @(Get-WelaIisLogFileArguments 'centralW3CLogFile' $fresh.LogFile) + '/commit:apphost'
+            } elseif ($scope.Id -eq 'Site defaults') {
+                $arguments = @('set', 'config', '-section:system.applicationHost/sites') + @(Get-WelaIisLogFileArguments 'siteDefaults.logFile' $fresh.LogFile) + '/commit:apphost'
+            } elseif ($scope.PSObject.Properties['Site']) {
+                $arguments = @('set', 'site', $scope.Site) + @(Get-WelaIisLogFileArguments 'logFile' $fresh.LogFile)
+            } else {
+                $arguments = @('set', 'config')
+                if ($scope.App) { $arguments += $scope.App }
+                $arguments += @('-section:system.webServer/httpLogging', '/dontLog:false', '/selectiveLogging:LogAll', '/commit:apphost')
+            }
+            if ($Backup.Started -notcontains 'IIS') {
+                Start-WelaIisChange $Backup 'IIS' (Get-WelaIisConfigFingerprint $Backup.Id)
+            }
+            $null = Invoke-WelaIisAppcmd -Arguments $arguments
+            if (-not (Test-WelaIisScopeCompliant (Get-WelaIisScopeState $scope))) { throw 'the settings did not read back' }
+            Add-WelaIisResult $Results $scope.Id 'Applied' "appcmd $($arguments -join ' ')" -Application $scope.App
+        } catch { Add-WelaIisResult $Results $scope.Id 'Failed' "$_" -Application $scope.App }
+    }
+}
+
+function Write-WelaIisApplicationSummary {
+    param($Results)
+    $rechecked = @($Results | Where-Object { $_.Application })
+    if (-not $rechecked.Count) { return }
+    # A successful recheck needs no local edit, regardless of whether inheritance
+    # or a concurrent administrator corrected the setting.
+    $unchanged = @($rechecked | Where-Object Status -eq 'AlreadyCompliant').Count
+    $corrected = @($rechecked | Where-Object Status -eq 'Applied').Count
+    $failed = @($rechecked | Where-Object Status -eq 'Failed').Count
+    Write-Host ''
+    Write-Host 'Application request logging:'
+    Write-Host "  Applications checked: $($rechecked.Count)"
+    Write-Host "  No local change needed: $unchanged"
+    Write-Host "  Application overrides corrected: $corrected"
+    Write-Host "  Failed: $failed" -ForegroundColor $(if ($failed) { 'Red' } else { 'Green' })
+}
+
+function Test-WelaIisControlComplete {
+    # A later write or a policy refresh can undo a successful readback. Check the
+    # final inventory against the selected groups only, including newly seen scopes.
+    param($Plan, [string]$Control)
+    if ($Plan.HostState.Status -ne 'Installed') { return $false }
+    switch ($Control) {
+        'AuditPolicy' {
+            $policy = $Plan.AuditPolicy
+            return (-not $policy.Error -and $policy.Precedence.State -eq 'Enabled' -and
+                ($policy.FileSystem -band 1) -and ($policy.Registry -band 1))
+        }
+        'Sacl' {
+            return ($Plan.Sacl.Status -eq 'Read' -and
+                -not @($Plan.Sacl.Targets | Where-Object { $_.Status -ne 'AlreadyCompliant' }).Count)
+        }
+        'W3cLogging' {
+            return ($Plan.W3c.Status -eq 'Read' -and
+                -not @($Plan.W3c.Scopes | Where-Object { $_.Status -ne 'AlreadyCompliant' }).Count)
+        }
+    }
+    return $false
+}
+
+function Invoke-WelaIisAuditing {
+    # Returns a summary object; Errors is non-zero when a state is unknown or a change failed.
+    param([ValidateSet('Audit', 'Configure')][string]$Action = 'Audit',
+          [ValidateSet('AuditPolicy', 'Sacl', 'W3cLogging')][string[]]$Control = @('AuditPolicy', 'Sacl', 'W3cLogging'),
+          [switch]$Auto)
+    Write-Host 'Checking the logging needed by the NemesIIS (CVE-2026-142748) and IIS2Bleed (CVE-2026-145705) detections...'
+    Write-Host ''
+    $hostState = Get-WelaIisHostState
+    if ($hostState.Status -eq 'Installed') {
+        $priv = Enable-WelaPrivilege -Privileges @('SeSecurityPrivilege')
+        if (-not $priv['SeSecurityPrivilege']) { Write-Host '[WARN] SeSecurityPrivilege could not be enabled, so audit entries (SACLs) cannot be read or written.' -ForegroundColor DarkYellow }
+    }
+    $plan = Get-WelaIisAuditPlan $hostState
+    Write-WelaIisReport $plan -SummarizeApplications:($Action -eq 'Configure' -and $Control -contains 'W3cLogging')
+    if ($hostState.Status -ne 'Installed') {
+        return [pscustomobject]@{ Action = $Action; Plan = $plan; Results = @(); Errors = [int]($hostState.Status -eq 'Unknown'); Rules = $plan.Rules }
+    }
+    if ($Action -eq 'Audit') {
+        $incomplete = $plan.AuditPolicy.Error -or $plan.AuditPolicy.Precedence.State -eq 'Unknown' -or
+            $plan.Sacl.Status -eq 'Unknown' -or $plan.W3c.Status -ne 'Read'
+        return [pscustomobject]@{ Action = 'Audit'; Plan = $plan; Results = @(); Errors = [int]$incomplete; Rules = $plan.Rules }
+    }
+
+    $results = New-Object System.Collections.Generic.List[object]
+    $backup = $null
+    $pending = @()
+    if ($Control -contains 'AuditPolicy') { $pending += @(Set-WelaIisAuditPolicy $plan $results -Describe) }
+    if ($Control -contains 'Sacl') { $pending += @(Set-WelaIisSacls $plan $results -Describe) }
+    $windowsChanges = $pending.Count
+    $appCount = 0
+    if ($Control -contains 'W3cLogging') {
+        $pending += @(Set-WelaIisW3cLogging $plan $results -Describe)
+        $appCount = @($plan.W3c.Scopes | Where-Object { $_.App -and $_.Status -eq 'ChangeRequired' }).Count
+    }
+    # Application overrides can be the only work. They still require confirmation
+    # and a full final audit, even when there are no server-level changes.
+    $hasChanges = $pending.Count -gt 0 -or $appCount -gt 0
+    if ($hasChanges) {
+        if ($pending.Count) {
+            Write-Host 'Planned changes:'
+            foreach ($item in $pending) { Write-Host "  - $item" }
+            Write-Host ''
+        }
+        if ($appCount) {
+            Write-Host $(if ($pending.Count) { 'Additional verification:' } else { 'Planned changes:' })
+            Write-Host "  - Recheck application request logging ($appCount affected) after any parent changes."
+            Write-Host '  - Set dontLog=false and selectiveLogging=LogAll only where still needed.'
+            Write-Host ''
+        }
+        if ($windowsChanges) {
+            Write-Host '[WARN] Windows auditing can increase Security log volume.' -ForegroundColor Yellow
+        }
+        if ($appCount -or $pending.Count -gt $windowsChanges) {
+            Write-Host '[WARN] IIS logs can grow and may contain sensitive URL query parameters.' -ForegroundColor Yellow
+        }
+        Write-Host ''
+        if (-not $Auto) {
+            $response = Read-Host 'Apply changes? (Y/n)'
+            if ($response -notin @('', 'Y', 'y')) {
+                Write-Host 'Aborted. Nothing was changed.' -ForegroundColor Yellow
+                return [pscustomobject]@{ Action = 'Configure'; Plan = $plan; Results = @(); Errors = 0; Rules = $plan.Rules; Aborted = $true }
+            }
+        }
+        $currentHost = Get-WelaIisHostState
+        if ($currentHost.Status -ne 'Installed') {
+            Add-WelaIisResult $results 'IIS' 'Failed' $currentHost.Diagnostic
+            return [pscustomobject]@{ Action = $Action; Plan = $plan; Results = $results.ToArray(); Errors = 1; Rules = (Get-WelaIisAuditPlan $currentHost).Rules }
+        }
+        try {
+            $backup = New-WelaIisBackup $plan $Control
+        } catch {
+            Add-WelaIisResult $results 'Backup' 'Failed' "No settings were changed. $_"
+            return [pscustomobject]@{ Action = $Action; Plan = $plan; Results = $results.ToArray(); Errors = 1; Rules = $plan.Rules }
+        }
+    } else {
+        Write-Host 'Nothing to change for the selected controls.' -ForegroundColor Cyan
+    }
+    # Policy first: a SACL produces no event until its subcategory is enabled. Blocked and
+    # unreadable items are reported here even when nothing else needs to change.
+    try {
+        if ($Control -contains 'AuditPolicy') { Set-WelaIisAuditPolicy $plan $results -Backup $backup }
+        if ($Control -contains 'Sacl') { Set-WelaIisSacls $plan $results -Backup $backup }
+        if ($Control -contains 'W3cLogging') { Set-WelaIisW3cLogging $plan $results -Backup $backup }
+    } finally {
+        if ($backup) {
+            try { Complete-WelaIisBackup $backup }
+            catch { Add-WelaIisResult $results 'Backup' 'Failed' "Originals retained as $($backup.Id), but the post-change record could not be saved. $_" }
+        }
+    }
+    Write-WelaIisApplicationSummary $results
+    $after = if ($hasChanges) { Get-WelaIisAuditPlan } else { $plan }
+    if ($hasChanges) {
+        Write-Host ''
+        Write-Host 'Detection rules after the changes:'
+        foreach ($rule in @($after.Rules)) {
+            Write-WelaIisLine $(switch ($rule.State) { 'Ready' { 'READY' } 'NotApplicable' { 'N/A' } default { 'MISSING' } }) "$($rule.Title) ($($rule.Source), $($rule.Cve))"
+            foreach ($item in @($rule.Missing)) { Write-Host "      - $item" -ForegroundColor DarkGray }
+        }
+    }
+    $errors = @($results | Where-Object { $_.Status -in @('Failed', 'Blocked') }).Count
+    if ($hasChanges -and -not $errors) {
+        foreach ($group in $Control) {
+            if (-not (Test-WelaIisControlComplete $after $group)) {
+                Add-WelaIisResult $results $group 'Failed' 'Final verification found unresolved settings. Run Audit again to review the current state.'
+                $errors++
+            }
+        }
+    }
+    Write-Host ''
+    if ($errors) { Write-Host "Finished with $errors item(s) that need attention (see [ERROR] and [BLOCKED] above)." -ForegroundColor Red }
+    else { Write-Host 'Done. These settings make the events and log lines possible; they do not prove that a rule matched.' -ForegroundColor Cyan }
+    return [pscustomobject]@{ Action = 'Configure'; Plan = $plan; Results = $results.ToArray(); Errors = $errors; Rules = $after.Rules; Aborted = $false; BackupId = $(if ($backup.Items.Count) { $backup.Id }) }
+}
+
 $usage = @"
 Usage:
   ./WELA.ps1 audit-settings -Baseline YamatoSecurity     # Audit current setting and show in stdout, save to csv
@@ -1819,7 +3027,11 @@ Usage:
   ./WELA.ps1 configure -Baseline YamatoSecurity -Auto    # Configure audit settings automatically without prompts
   ./WELA.ps1 configure-sacl                              # Add targeted File System/Registry audit SACLs (ASEP keys + sensitive files) needed by the rules, without global auditing
   ./WELA.ps1 configure-sacl -Auto                        # ...automatically without prompts
-  ./WELA.ps1 update-rules         # Update rule config files from https://github.com/Yamato-Security/WELA
+  ./WELA.ps1 iis-auditing                                # Check the logging that the NemesIIS/IIS2Bleed detections need on an IIS server
+  ./WELA.ps1 iis-auditing -IisAuditAction Configure      # ...and configure it (File System/Registry auditing, targeted SACLs, IIS W3C log fields)
+  ./WELA.ps1 iis-auditing -IisAuditAction ListBackups    # List local rollback IDs
+  ./WELA.ps1 iis-auditing -IisAuditAction Restore -IisAuditBackup <ID>  # Restore a previous configuration
+  ./WELA.ps1 update-rules        # Update rule config files from https://github.com/Yamato-Security/WELA
   ./WELA.ps1 version     # Show the WELA version
   ./WELA.ps1 help        # Show this help
 "@
@@ -1908,6 +3120,103 @@ switch ($Cmd.ToLower()) {
             return
         }
         Set-AuditSacl -Auto:$Auto
+    }
+
+    "iis-auditing" {
+        if ($Help) {
+            Write-Host "Check or configure the logging that the NemesIIS (CVE-2026-142748) and IIS2Bleed"
+            Write-Host "(CVE-2026-145705) detections need on an IIS server:"
+            Write-Host "  - Hayabusa Security 4663 rules: File System and Registry success auditing, plus audit"
+            Write-Host "    entries (SACLs) on the ASP.NET AutoGenKeys keys and the WinSxS aspnet_webadmin default.aspx files."
+            Write-Host "  - Kumade sigma-scan rules for NemesIIS, IIS2Bleed and the IIS access bypass (CVE-2026-105519):"
+            Write-Host "    IIS W3C log fields (date, time, c-ip, cs-method, cs-uri-stem, cs-uri-query, cs-username,"
+            Write-Host "    cs(User-Agent), sc-status, sc-substatus, sc-win32-status, time-taken) and logging of every request."
+            Write-Host ""
+            Write-Host "Usage: ./WELA.ps1 iis-auditing [-IisAuditAction Audit|Configure|ListBackups|Restore]"
+            Write-Host "      [-IisAuditBackup <ID>] [-IisAuditControl AuditPolicy,Sacl,W3cLogging] [-Auto]"
+            Write-Host ""
+            Write-Host "Options:"
+            Write-Host "  -IisAuditAction   Audit (default, read-only), Configure, ListBackups or Restore"
+            Write-Host "  -IisAuditBackup   Required with Restore. Use the exact local ID printed by Configure or ListBackups."
+            Write-Host "  -IisAuditControl  Limit Configure or Restore to the specified groups"
+            Write-Host "  -Auto             Skip confirmation for Configure or Restore"
+            Write-Host ""
+            Write-Host "Run elevated. Hosts without the IIS web service (W3SVC) are skipped. IIS requires appcmd.exe."
+            Write-Host "Configure only adds missing settings. It never creates target keys or files, never installs"
+            Write-Host "Windows features and never changes the central logging mode. WELA verifies a backup before changes."
+            Write-Host "Use Audit for per-application details. Configure groups application rechecks and names failures."
+            Write-Host "Check log capacity and query-string privacy. Restore defaults to No. Restoring W3cLogging stops IIS"
+            Write-Host "and reverts server-wide IIS configuration. Use -IisAuditControl AuditPolicy,Sacl for Windows only."
+            Write-Host "Audit exits 1 for unreadable, unknown or blocked settings. Ordinary missing settings exit 0."
+            Write-Host "Configure exits 1 if a selected group is blocked, fails or remains incomplete after changes."
+            Write-Host ""
+            return
+        }
+        $iisAction = @('Audit', 'Configure', 'ListBackups', 'Restore') | Where-Object { $_ -eq $IisAuditAction }
+        if (-not $iisAction) {
+            Write-Host "Invalid -IisAuditAction '$IisAuditAction'. Use Audit, Configure, ListBackups or Restore." -ForegroundColor Red
+            exit 1
+        }
+        # Simple PowerShell scripts accept unbound arguments, including misspelled options
+        # and -WhatIf. Never let those fall through to Configure's default of all controls.
+        if ($args.Count -or $PSBoundParameters.ContainsKey('OutType') -or $PSBoundParameters.ContainsKey('Baseline') -or $PSBoundParameters.ContainsKey('Debug')) {
+            Write-Host 'Unexpected arguments for iis-auditing. Use -Help for supported options or Audit for a read-only check.' -ForegroundColor Red
+            exit 1
+        }
+        # 'powershell -File' passes "AuditPolicy,Sacl" as one string, so split on commas.
+        $iisControls = @(foreach ($value in $IisAuditControl) { foreach ($part in ("$value" -split ',')) { $part.Trim() } })
+        if ($PSBoundParameters.ContainsKey('IisAuditControl') -and (-not $iisControls.Count -or $iisControls -contains '')) {
+            Write-Host 'Invalid -IisAuditControl. Specify one or more non-empty control names.' -ForegroundColor Red
+            exit 1
+        }
+        $validControls = @('AuditPolicy', 'Sacl', 'W3cLogging')
+        $unknownControls = @($iisControls | Where-Object { $validControls -notcontains $_ })
+        if ($unknownControls.Count) {
+            Write-Host "Invalid -IisAuditControl '$($unknownControls -join ', ')'. Use AuditPolicy, Sacl and/or W3cLogging." -ForegroundColor Red
+            exit 1
+        }
+        if ($iisAction -notin @('Configure','Restore') -and ($iisControls.Count -or $Auto)) {
+            Write-Host "-IisAuditControl and -Auto are only used with Configure or Restore." -ForegroundColor Red
+            exit 1
+        }
+        if ($iisAction -eq 'Restore' -and $IisAuditBackup -cnotmatch $WelaIisBackupPattern) {
+            Write-Host 'Restore requires -IisAuditBackup with the exact ID from ListBackups.' -ForegroundColor Red
+            exit 1
+        }
+        if ($iisAction -ne 'Restore' -and $PSBoundParameters.ContainsKey('IisAuditBackup')) {
+            Write-Host '-IisAuditBackup is only used with Restore.' -ForegroundColor Red
+            exit 1
+        }
+        if (-not (TestWindows)) {
+            Write-Host "[ERROR] 'iis-auditing' reads Windows settings and can only run on Windows." -ForegroundColor Red
+            exit 1
+        }
+        if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+            Write-Host "[ERROR] Run 'iis-auditing' in 64-bit PowerShell; 32-bit PowerShell sees redirected registry and System32 paths." -ForegroundColor Red
+            exit 1
+        }
+        if (-not (TestAdministrator)) {
+            Write-Host "[ERROR] 'iis-auditing' requires Administrator privileges (audit policy and SACLs are only readable when elevated)." -ForegroundColor Red
+            exit 1
+        }
+        if ($iisAction -eq 'ListBackups') {
+            try {
+                $directory = Get-WelaIisBackupDirectory -AllowMissing
+                if (-not $directory) { Write-Host 'No local IIS auditing backups yet.'; return }
+                $ids = @(Get-ChildItem -LiteralPath $directory -File -Filter '*.before' -ErrorAction Stop |
+                    Where-Object { $_.BaseName -cmatch $WelaIisBackupPattern } | Sort-Object Name -Descending)
+                Write-Host "Backup IDs in $directory (UTC, newest first):"
+                foreach ($file in $ids) { Write-Host "  $($file.BaseName)" }
+            } catch { Write-Host "[ERROR] $_" -ForegroundColor Red; exit 1 }
+            return
+        }
+        if ($iisAction -eq 'Restore') {
+            if (-not (Restore-WelaIisBackup -Id $IisAuditBackup -Control $iisControls -Auto:$Auto)) { exit 1 }
+            return
+        }
+        $iisSelected = if ($PSBoundParameters.ContainsKey('IisAuditControl')) { @($validControls | Where-Object { $iisControls -contains $_ }) } else { $validControls }
+        $iisReport = Invoke-WelaIisAuditing -Action $iisAction -Control $iisSelected -Auto:$Auto
+        if ($iisReport.Errors) { exit 1 }
     }
 
     "update-rules" {

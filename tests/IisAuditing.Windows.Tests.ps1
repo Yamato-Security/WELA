@@ -1,0 +1,260 @@
+# End-to-end iis-auditing test for a disposable GitHub-hosted Windows runner. It installs IIS with
+# ASP.NET 4.x, removes the prerequisites, runs the public Audit/Configure commands, collects the
+# Security 4663 events and W3C log line the rules read, and restores everything it changed.
+param([switch]$AllowDisposableAuditWrite)
+$ErrorActionPreference = 'Stop'
+if (-not $AllowDisposableAuditWrite -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Explicit opt-in on a disposable GitHub-hosted Windows runner is required.' }
+$wela = Join-Path (Split-Path $PSScriptRoot -Parent) 'WELA.ps1'
+$tokens = $null; $parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($wela, [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+foreach ($assignment in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and $node.Left.VariablePath.UserPath -like 'WelaIis*' }, $false)) { . ([scriptblock]::Create($assignment.Extent.Text)) }
+foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($node.Name -like '*WelaIis*' -or $node.Name -eq 'Enable-WelaPrivilege') }, $false)) { . ([scriptblock]::Create($definition.Extent.Text)) }
+
+$engine = (Get-Process -Id $PID).Path; $count = 0; $failure = $null; $cleanupErrors = @()
+$root = Join-Path $env:RUNNER_TEMP ('wela-iis-auditing-' + [guid]::NewGuid().ToString('N')); $null = New-Item -ItemType Directory $root
+$fs = $WelaIisFileSystemGuid; $reg = $WelaIisRegistryGuid
+$appcmd = Join-Path $env:SystemRoot 'System32\inetsrv\appcmd.exe'; $apphost = Join-Path $env:SystemRoot 'System32\inetsrv\config\applicationHost.config'
+$backupRoot = Join-Path $env:SystemRoot 'System32\inetsrv\backup'
+function Assert($Value, $Message) { if (-not $Value) { throw $Message }; $script:count++ }
+function Save($Name, $Value) { ConvertTo-Json -InputObject $Value -Depth 10 | Set-Content -LiteralPath (Join-Path $root $Name) -Encoding UTF8 }
+function Native([string]$File, [string[]]$Arguments, [int[]]$Codes = @(0)) {
+    $prior = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = $null
+    $out = @(& $File @Arguments 2>&1); $code = $global:LASTEXITCODE; $ErrorActionPreference = $prior
+    if ($code -notin $Codes) { throw "$File $($Arguments -join ' ') exited $code : $($out -join ' ')" }; $out -join "`n"
+}
+function SetMask([string]$Guid, [int]$Mask) { $null = Native 'auditpol.exe' @('/set', "/subcategory:{$Guid}", $(if ($Mask -band 1) { '/success:enable' } else { '/success:disable' }), $(if ($Mask -band 2) { '/failure:enable' } else { '/failure:disable' })) }
+function SaclText($Target) {
+    $d = [Security.AccessControl.RawSecurityDescriptor]::new([WELA.IisNative]::ReadSacl($Target.NativeName, $Target.NativeType), 0)
+    if (-not $d.SystemAcl) { return '' }
+    (@($d.SystemAcl | ForEach-Object { $b = New-Object byte[] $_.BinaryLength; $_.GetBinaryForm($b, 0); [Convert]::ToBase64String($b) }) -join ',')
+}
+function WelaBackups { @(if (Test-Path -LiteralPath $backupRoot) { Get-ChildItem -LiteralPath $backupRoot -Directory -Filter 'WELA-*' | ForEach-Object Name }) }
+Add-Type -TypeDefinition @'
+public static class WelaIisFixturePipe {
+ public static System.Threading.Tasks.Task<string> Read(System.IO.TextReader reader){return reader.ReadToEndAsync();}
+}
+'@
+function Public([string]$Label, [string[]]$Arguments) {
+    $all = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $wela, 'iis-auditing') + $Arguments
+    foreach ($a in $all) { if ($a.Contains('"') -or $a.EndsWith('\') -or $a -match '[\x00-\x1f]') { throw 'Ambiguous fixture argument.' } }
+    $info = [Diagnostics.ProcessStartInfo]::new(); $info.FileName = $engine; $info.Arguments = (@($all | ForEach-Object { '"' + $_ + '"' }) -join ' ')
+    $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $stdout = [WelaIisFixturePipe]::Read($process.StandardOutput); $stderr = [WelaIisFixturePipe]::Read($process.StandardError)
+        if (-not $process.WaitForExit(600000)) { throw 'Public command exceeded ten minutes.' }
+        $null = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 10000)
+        $text = $stdout.Result + "`n" + $stderr.Result
+        $text | Set-Content -LiteralPath (Join-Path $root "$Label.txt") -Encoding UTF8
+        [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $text }
+    } finally { if (-not $process.HasExited) { $process.Kill() }; $process.Dispose() }
+}
+function Events([int]$Id, [datetime]$Since, [scriptblock]$Match) {
+    @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = $Id; StartTime = $Since } -ErrorAction SilentlyContinue | ForEach-Object {
+        $x = [xml]$_.ToXml(); $d = @{}; foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' }; [pscustomobject]$d
+    } | Where-Object $Match)
+}
+$null = Enable-WelaPrivilege -Privileges @('SeSecurityPrivilege')
+
+# Hosted images ship IIS without the HTTP Logging role service. Audit it as shipped first.
+$installed = Test-Path -LiteralPath $appcmd
+$preModule = @()
+if ($installed -and (Test-WelaIisWebService)) {
+    $pre = Public 'preinstall-audit' @()
+    $preLogging = Get-WelaIisW3cPlan
+    Assert ($pre.ExitCode -eq [int]($preLogging.Status -ne 'Read')) "Audit exits nonzero for blocked or unreadable logging: $($pre.Output)"
+    $preModule = @($preLogging.Scopes | Where-Object { $_.Id -eq 'IIS HTTP Logging module' })
+    if ($preModule.Count) { Assert ($pre.Output -match '\[BLOCKED\] IIS HTTP Logging module' -and $pre.Output -match '\[MISSING\] NemesIIS request rules') 'A missing HTTP Logging role service blocks the W3C rules.' }
+}
+$null = Native 'dism.exe' @('/online', '/enable-feature', '/all', '/norestart', '/featurename:IIS-WebServerRole', '/featurename:IIS-WebServer', '/featurename:IIS-HttpLogging', '/featurename:IIS-DefaultDocument', '/featurename:IIS-StaticContent', '/featurename:IIS-HttpErrors', '/featurename:IIS-ASPNET45') @(0, 3010)
+Start-Service W3SVC
+# ASP.NET creates AutoGenKeys for an application pool identity when the pool first starts.
+try { $null = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/' -TimeoutSec 60 } catch { Write-Host "Warm-up request: $_" }
+function SiteDefaultFlags { ConvertTo-WelaIisFlagList ([xml](Native $appcmd @('list', 'config', '-section:system.applicationHost/sites', '/config:*', '/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('logExtFileFlags') }
+$originalHost = [IO.File]::ReadAllBytes($apphost)
+$originalMasks = @{ $fs = Get-WelaIisAuditPolicyMask -Guid $fs; $reg = Get-WelaIisAuditPolicyMask -Guid $reg }
+$originalPrecedence = Get-WelaIisPrecedence
+Assert ($originalPrecedence.State -ne 'Unknown') 'The original precedence value is one the fixture can restore.'
+$originalBackups = @(WelaBackups)
+$targets = @(Get-WelaIisSaclTargets)
+$originalSacl = @{}; $originalDacl = @{}; $originalAuditEntries = @{}
+foreach ($t in $targets) {
+    $originalAuditEntries[$t.NativeName] = SaclText $t
+    $originalSacl[$t.NativeName] = [Convert]::ToBase64String([WELA.IisNative]::ReadSacl($t.NativeName, $t.NativeType))
+    if ($t.Kind -eq 'FileSystem') { $originalDacl[$t.NativeName] = (Get-Acl -LiteralPath $t.NativeName).GetSecurityDescriptorSddlForm('Owner, Group, Access') }
+}
+Save 'original.json' @{ PreinstalledIis = $installed; PreinstallModuleScope = $preModule; Masks = $originalMasks; Precedence = $originalPrecedence; Targets = $targets; Descriptors = $originalSacl; Dacls = $originalDacl; Engine = $PSVersionTable.PSVersion.ToString(); Build = [Environment]::OSVersion.Version.ToString(); Commit = $env:GITHUB_SHA }
+Assert (@($targets | Where-Object Kind -eq 'FileSystem').Count -ge 1) 'The component store holds at least one aspnet_webadmin default.aspx.'
+$autogen = @($targets | Where-Object Kind -eq 'Registry')
+# Exercise real .NET ACEs in memory without adding a conditional entry to a system object.
+$everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+$callback = [Security.AccessControl.CommonAce]::new([Security.AccessControl.AceFlags]0x40, [Security.AccessControl.AceQualifier]::SystemAudit, 1, $everyone, $true, $null)
+Assert (-not (ConvertTo-WelaIisAceRows @($callback)).Ordinary) 'A callback audit ACE is not treated as unconditional.'
+try {
+    # A pre-existing failure bit must survive configure and restore. Test both an
+    # absent precedence value and a disabled DWORD across the two engines.
+    $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        Remove-ItemProperty -LiteralPath $lsa -Name SCENoApplyLegacyAuditPolicy -ErrorAction SilentlyContinue
+    } else { Set-ItemProperty -LiteralPath $lsa -Name SCENoApplyLegacyAuditPolicy -Value 0 -Type DWord }
+    $beforePrecedence = Get-WelaIisPrecedence
+    Assert ($beforePrecedence.State -eq $(if ($PSVersionTable.PSEdition -eq 'Desktop') { 'NotConfigured' } else { 'Disabled' })) 'The fixture owns its initial policy precedence.'
+    SetMask $fs 2; SetMask $reg 0
+    $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/sites', '/siteDefaults.logFile.logExtFileFlags:Date,Time,ClientIP,UriStem,HttpStatus', '/commit:apphost')
+    # Set the application first, so its local override remains when the server is
+    # changed to the same value. Equal effective values cannot prove inheritance.
+    $null = Native $appcmd @('set', 'config', 'Default Web Site/', '-section:system.webServer/httpLogging', '/selectiveLogging:LogError', '/commit:apphost')
+    $null = Native $appcmd @('set', 'config', '-section:system.webServer/httpLogging', '/selectiveLogging:LogError', '/commit:apphost')
+    $fixture = [xml]([IO.File]::ReadAllText($apphost))
+    $fixtureHash = (Get-FileHash -LiteralPath $apphost).Hash
+    Assert ($null -ne $fixture.SelectSingleNode("//location[@path='Default Web Site' or @path='Default Web Site/']/system.webServer/httpLogging[@selectiveLogging='LogError']")) 'The application has an explicit override matching the server.'
+
+    $audit = Public 'audit' @()
+    Assert ($audit.ExitCode -eq 0 -and $audit.Output -match '\[MISSING\] File System success auditing' -and $audit.Output -match '\[MISSING\] Site defaults: UriQuery, HttpSubStatus, Win32Status, Method, UserName, UserAgent, TimeTaken') "Audit reports what is missing: $($audit.Output)"
+    Assert ((Get-WelaIisAuditPolicyMask -Guid $fs) -eq 2 -and ((SiteDefaultFlags) -join ',') -ceq 'Date,Time,ClientIP,UriStem,HttpStatus' -and @(WelaBackups).Count -eq $originalBackups.Count) 'Audit changes nothing.'
+
+    $configure = Public 'configure' @('-IisAuditAction', 'Configure', '-Auto')
+    Assert ($configure.ExitCode -eq 0 -and $configure.Output -notmatch '\[ERROR\]') "Configure succeeds: $($configure.Output)"
+    Assert ($configure.Output -match 'Additional verification:' -and $configure.Output -match 'Application overrides corrected: [1-9]' -and $configure.Output -match 'Failed: 0' -and $configure.Output -notmatch "Request logging for 'Default Web Site/'") 'The application override is summarized without repeating individual successes.'
+    Assert (((Get-WelaIisAuditPolicyMask -Guid $fs) -band 1) -and ((Get-WelaIisAuditPolicyMask -Guid $reg) -band 1)) 'File System and Registry success auditing are enabled.'
+    Assert ((Get-WelaIisPrecedence).State -eq 'Enabled') 'Subcategory audit policy takes precedence.'
+    foreach ($t in $targets) {
+        Assert (Test-WelaIisSaclCompliant @(Read-WelaIisSaclAces $t) $t) "Audit entry present on $($t.Display)."
+        if ($t.Kind -eq 'FileSystem') { Assert ((Get-Acl -LiteralPath $t.NativeName).GetSecurityDescriptorSddlForm('Owner, Group, Access') -ceq $originalDacl[$t.NativeName]) "Owner and DACL unchanged on $($t.Display)." }
+    }
+    $flags = @(SiteDefaultFlags)
+    foreach ($field in $WelaIisW3cFields) { Assert ($flags -contains $field) "Site defaults log $field." }
+    Assert (([xml](Native $appcmd @('list', 'config', '-section:system.webServer/httpLogging', '/config:*', '/xml'))).SelectSingleNode('//*[@selectiveLogging]').GetAttribute('selectiveLogging') -ceq 'LogAll') 'Every request is logged.'
+    Assert ((Read-WelaIisHttpLogging 'Default Web Site/').selectiveLogging -eq 'LogAll') 'The matching application override is fixed in the first run.'
+    $newBackups = @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })
+    Assert ($newBackups.Count -eq 1 -and $configure.Output -match [regex]::Escape("appcmd restore backup $($newBackups[0])")) 'IIS configuration is backed up once and the restore command is printed.'
+    $id = $newBackups[0]
+    $store = Get-WelaIisBackupDirectory
+    Assert (-not @(Get-ChildItem -LiteralPath $store -Filter "$id.*.pending").Count) 'Only complete records remain after Configure.'
+    $list = Public 'list' @('-IisAuditAction', 'ListBackups')
+    Assert ($list.ExitCode -eq 0 -and $list.Output -match $id -and $configure.Output -match "Restore -IisAuditBackup $id") 'The protected rollback record has the same ID as the IIS backup.'
+    $saved = Read-WelaIisBackupFile $id before
+    $receipt = Read-WelaIisBackupFile $id after
+    $duplicateRejected = $false
+    try { Write-WelaIisBackupFile $id before ([pscustomobject]@{ Id = 'duplicate' }) } catch { $duplicateRejected = $true }
+    Assert ($duplicateRejected -and (Read-WelaIisBackupFile $id before).Id -ceq $id -and -not (Test-Path -LiteralPath (Join-Path $store "$id.before.pending"))) 'An existing original is never overwritten by another backup.'
+    Assert ($saved.Id -ceq $id -and $receipt.Started -contains 'IIS' -and $receipt.Started -contains 'Precedence' -and $receipt.Started -contains 'Registry' -and $receipt.Started -contains 'FileSystem') 'Windows and IIS changes share a verified restore point.'
+    Assert (@($saved.Items | Where-Object Group -eq 'Sacl').Count -gt 0) 'The protected record contains SACL originals.'
+    $after = Get-WelaIisAuditPlan
+    Assert (@($after.Rules | Where-Object { $_.State -notin @('Ready', 'NotApplicable') }).Count -eq 0 -and $configure.Output -match '\[READY\] IIS2Bleed request rules') "Every applicable rule has its prerequisites: $(@($after.Rules | ForEach-Object { $_.Id + '=' + $_.State }) -join ', ')"
+
+    $again = Public 'repeat' @('-IisAuditAction', 'Configure', '-Auto')
+    Assert ($again.ExitCode -eq 0 -and $again.Output -match 'Nothing to change' -and $again.Output -notmatch '(?m)^\[OK\] ' -and @(WelaBackups).Count -eq $originalBackups.Count + 1) 'A second run is idempotent.'
+    Assert ($again.Output -notmatch 'Additional verification:|Application request logging:') 'The repeat run reports no pending or completed application edits.'
+
+    # Benign local evidence that the audit entries and fields produce what the rules read.
+    $since = (Get-Date).AddSeconds(-5); $files = @($targets | Where-Object Kind -eq 'FileSystem' | ForEach-Object NativeName)
+    foreach ($f in $files) { $null = [IO.File]::ReadAllBytes($f) }
+    if ($autogen.Count) { $null = Native 'reg.exe' @('query', ($autogen[0].Display)) }
+    $null = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/' -ErrorAction SilentlyContinue
+    try { $null = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/wela~1.htm?probe=1' } catch {}
+    $key = if ($autogen.Count) { '\REGISTRY\' + $autogen[0].NativeName }
+    # The Security log can lag behind the access; poll instead of sleeping once.
+    $deadline = (Get-Date).AddSeconds(60)
+    do {
+        Start-Sleep -Seconds 3
+        # @() keeps one event countable: Windows PowerShell 5.1 has no .Count on a single [pscustomobject].
+        $fileEvents = @(Events 4663 $since { $files -icontains $_.ObjectName -and $_.AccessList -match '%%4416' })
+        $keyEvents = @(if ($key) { Events 4663 $since { $_.ObjectName -ieq $key -and $_.AccessList -match '%%4432|%%4435' } })
+    } while ((Get-Date) -lt $deadline -and (-not $fileEvents.Count -or ($key -and -not $keyEvents.Count)))
+    if (-not $fileEvents.Count -or ($key -and -not $keyEvents.Count)) {
+        Save 'event-diagnostics-miss.json' @{ AnyObjectAccess = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656, 4663; StartTime = $since } -MaxEvents 20 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message.Substring(0, [Math]::Min(600, $_.Message.Length)) }); Sacl = @($targets | ForEach-Object { [pscustomobject]@{ Path = $_.Display; Aces = @(Read-WelaIisSaclAces $_) } }); Auditpol = (Native 'auditpol.exe' @('/get', "/subcategory:{$fs},{$reg}", '/r')) }
+    }
+    Assert ($fileEvents.Count -ge 1) 'Reading default.aspx produced Security 4663 with ReadData.'
+    if ($key) { Assert ($keyEvents.Count -ge 1) 'Querying AutoGenKeys produced Security 4663 with Query/Enumerate.' }
+    $siteId = ([xml](Native $appcmd @('list', 'site', 'Default Web Site', '/xml'))).SelectSingleNode('//SITE').GetAttribute('SITE.ID')
+    $directory = [Environment]::ExpandEnvironmentVariables(([xml](Native $appcmd @('list', 'config', '-section:system.applicationHost/sites', '/config:*', '/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('directory'))
+    $logDir = Join-Path $directory "W3SVC$siteId"; $lines = @(); $deadline = (Get-Date).AddSeconds(60)
+    do {
+        $null = Native 'netsh.exe' @('http', 'flush', 'logbuffer')
+        # -split gives plain strings; Get-Content lines carry provider properties that make ConvertTo-Json hang on 5.1.
+        if (Test-Path -LiteralPath $logDir) { $log = Get-ChildItem -LiteralPath $logDir -Filter *.log | Sort-Object LastWriteTime | Select-Object -Last 1; if ($log) { $lines = @((Get-Content -Raw -LiteralPath $log.FullName) -split "`r?`n" | Where-Object { $_ }) } }
+        if (@($lines | Where-Object { $_ -match '/wela~1\.htm probe=1 ' }).Count) { break }; Start-Sleep -Seconds 3
+    } while ((Get-Date) -lt $deadline)
+    Assert ($lines.Count) "IIS wrote a W3C log in $logDir."
+    $header = @($lines | Where-Object { $_ -like '#Fields:*' })[-1]
+    foreach ($field in @('date', 'time', 'c-ip', 'cs-method', 'cs-uri-stem', 'cs-uri-query', 'cs-username', 'cs(User-Agent)', 'sc-status', 'sc-substatus', 'sc-win32-status', 'time-taken')) { Assert ((($header -split ' ') | Select-Object -Skip 1) -contains $field) "W3C header has $field." }
+    Assert (@($lines | Where-Object { $_ -match '/wela~1\.htm probe=1 (\S+ )*404 ' }).Count -ge 1) 'The short-name request is logged with its query and 404.'
+    Save 'evidence.json' @{ FileEvents = $fileEvents; KeyEvents = $(if ($autogen.Count) { $keyEvents }); LogHeader = $header; LogLines = @($lines | Where-Object { $_ -match 'wela~1' }); AutoGenKeys = $autogen.Count }
+
+    # Verify the public rollback command rather than relying on fixture cleanup.
+    $restoreArgs = @('-IisAuditAction', 'Restore', '-IisAuditBackup', $id, '-Auto')
+    $configuredHash = (Get-FileHash -LiteralPath $apphost).Hash
+    $protectedPath = Join-Path $store "$id.before"
+    $good = [IO.File]::ReadAllBytes($protectedPath)
+    try {
+        $bad = $good.Clone()
+        $bad[$bad.Length - 1] = $bad[$bad.Length - 1] -bxor 1
+        [IO.File]::WriteAllBytes($protectedPath, $bad)
+        $rejected = Public 'corrupt' $restoreArgs
+        Assert ($rejected.ExitCode -eq 1 -and $rejected.Output -match 'Nothing was changed' -and (Get-FileHash -LiteralPath $apphost).Hash -eq $configuredHash -and (Get-WelaIisAuditPolicyMask $fs) -eq 3) "Tampered state must be rejected: $($rejected.Output)"
+    } finally { [IO.File]::WriteAllBytes($protectedPath, $good) }
+    SetMask $reg 3
+    $stale = Public 'stale' $restoreArgs
+    Assert ($stale.ExitCode -eq 1 -and $stale.Output -match 'post-change state' -and (Get-FileHash -LiteralPath $apphost).Hash -eq $configuredHash -and (Get-WelaIisAuditPolicyMask $reg) -eq 3) "A concurrent policy change blocks restore before IIS changes: $($stale.Output)"
+    SetMask $reg 1
+    $partial = Public 'restore-sacl' ($restoreArgs + @('-IisAuditControl', 'Sacl'))
+    Assert ($partial.ExitCode -eq 0 -and $partial.Output -notmatch 'stops IIS' -and (Get-FileHash -LiteralPath $apphost).Hash -eq $configuredHash -and (Get-WelaIisAuditPolicyMask $reg) -eq 1) "SACL-only restore leaves IIS and policy intact: $($partial.Output)"
+    foreach ($t in $targets) {
+        Assert ((SaclText $t) -ceq $originalAuditEntries[$t.NativeName]) "Original audit entries restored on $($t.Display)."
+        if ($t.Kind -eq 'FileSystem') { Assert ((Get-Acl -LiteralPath $t.NativeName).GetSecurityDescriptorSddlForm('Owner, Group, Access') -ceq $originalDacl[$t.NativeName]) "Rollback leaves the owner and DACL intact on $($t.Display)." }
+    }
+    $restore = Public 'restore' $restoreArgs
+    Assert ($restore.ExitCode -eq 0 -and $restore.Output -match 'Verified the selected settings' -and $restore.Output -match 'stops IIS') "Restore succeeds: $($restore.Output)"
+    Assert ((Get-FileHash -LiteralPath $apphost).Hash -eq $fixtureHash) 'AppCmd restored the exact pre-Configure applicationHost.config bytes.'
+    Assert ((Get-WelaIisAuditPolicyMask $fs) -eq 2 -and (Get-WelaIisAuditPolicyMask $reg) -eq 0 -and (Get-WelaIisPrecedence).State -eq $beforePrecedence.State) 'Original masks and policy precedence restored.'
+    $restoredAgain = Public 'restore-repeat' $restoreArgs
+    Assert ($restoredAgain.ExitCode -eq 0 -and $restoredAgain.Output -match 'Nothing to restore' -and $restoredAgain.Output -notmatch 'stops IIS') "Repeat restore skips AppCmd: $($restoredAgain.Output)"
+    Save 'rollback.json' @{ Precedence = $beforePrecedence.State; ApplicationHostRestored = ((Get-FileHash -LiteralPath $apphost).Hash -eq $fixtureHash); Service = [string](Get-Service W3SVC).Status; Targets = $targets.Count; Masks = @((Get-WelaIisAuditPolicyMask $fs), (Get-WelaIisAuditPolicyMask $reg)) }
+
+    # Exercise the central log schema on IIS itself. Only SiteName is missing.
+    $centralFlags = $WelaIisW3cFields -join ','
+    $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/log', '/centralLogFileMode:CentralW3C', '/centralW3CLogFile.enabled:true', "/centralW3CLogFile.logExtFileFlags:$centralFlags", '/commit:apphost')
+    $centralPlan = Get-WelaIisW3cPlan
+    $centralScope = @($centralPlan.Scopes | Where-Object Id -eq 'Central W3C log')
+    Assert ($centralScope.Count -eq 1 -and ($centralScope[0].Missing -join ',') -ceq 'SiteName') 'Central W3C needs a site identity even with all per-site fields.'
+    $centralRun = Public 'central-configure' @('-IisAuditAction', 'Configure', '-IisAuditControl', 'W3cLogging', '-Auto')
+    Assert ($centralRun.ExitCode -eq 0) "Central configuration succeeds: $($centralRun.Output)"
+    $central = Read-WelaIisCentralLog
+    Assert ($central.Mode -eq 'CentralW3C' -and (ConvertTo-WelaIisFlagList $central.LogFile.logExtFileFlags) -contains 'SiteName') 'IIS records the site in central W3C mode.'
+    Save 'central.json' $central
+} catch { $failure = $_ } finally {
+    try { [IO.File]::WriteAllBytes($apphost, $originalHost) } catch { $cleanupErrors += "applicationHost.config: $_" }
+    foreach ($name in @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })) {
+        try {
+            $null = Native $appcmd @('delete', 'backup', $name)
+            foreach ($suffix in @('before','after')) {
+                $file = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) "WELA-IisAuditing\$name.$suffix"
+                if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+            }
+        } catch { $cleanupErrors += "IIS backup ${name}: $_" }
+    }
+    foreach ($g in @($fs, $reg)) { try { SetMask $g $originalMasks[$g] } catch { $cleanupErrors += "audit mask ${g}: $_" } }
+    try {
+        if ($originalPrecedence.State -eq 'NotConfigured') { Remove-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name SCENoApplyLegacyAuditPolicy -ErrorAction SilentlyContinue }
+        else { Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name SCENoApplyLegacyAuditPolicy -Value $originalPrecedence.Value -Type DWord }
+    } catch { $cleanupErrors += "precedence: $_" }
+    foreach ($t in $targets) {
+        try {
+            $original = [Security.AccessControl.RawSecurityDescriptor]::new([Convert]::FromBase64String($originalSacl[$t.NativeName]), 0)
+            $bytes = $null
+            if ($original.SystemAcl) { $bytes = New-Object byte[] $original.SystemAcl.BinaryLength; $original.SystemAcl.GetBinaryForm($bytes, 0) }
+            [WELA.IisNative]::WriteSacl($t.NativeName, $t.NativeType, $bytes)
+            $before = if ($original.SystemAcl) { (@($original.SystemAcl | ForEach-Object { $b = New-Object byte[] $_.BinaryLength; $_.GetBinaryForm($b, 0); [Convert]::ToBase64String($b) }) -join ',') } else { '' }
+            if ((SaclText $t) -cne $before) { $cleanupErrors += "SACL not restored on $($t.Display)" }
+        } catch { $cleanupErrors += "SACL $($t.Display): $_" }
+    }
+    $final = @{ Masks = @{ $fs = Get-WelaIisAuditPolicyMask -Guid $fs; $reg = Get-WelaIisAuditPolicyMask -Guid $reg }; Precedence = Get-WelaIisPrecedence; ApplicationHostRestored = ([Convert]::ToBase64String([IO.File]::ReadAllBytes($apphost)) -ceq [Convert]::ToBase64String($originalHost)); Backups = @(WelaBackups); Errors = $cleanupErrors }
+    if ($final.Masks[$fs] -ne $originalMasks[$fs] -or $final.Masks[$reg] -ne $originalMasks[$reg] -or -not $final.ApplicationHostRestored -or $final.Precedence.State -ne $originalPrecedence.State -or $final.Backups.Count -ne $originalBackups.Count) { $cleanupErrors += 'Final state differs from the original.' }
+    Save 'cleanup.json' $final
+}
+if ($failure) { throw $failure }
+if ($cleanupErrors.Count) { throw "Cleanup failed: $($cleanupErrors -join '; ')" }
+Write-Host "PASS: $count native IIS auditing assertions (targets: $($targets.Count), AutoGenKeys: $($autogen.Count))."
+exit 0
