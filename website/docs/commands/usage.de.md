@@ -33,6 +33,18 @@ Die Dateigröße des Windows-Ereignisprotokolls mit den Empfehlungen von Yamato 
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+Prüft die IIS-W3C-Protokollierung und die Windows-Überwachung ohne Änderungen.
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+Prüft die Überwachung von Dateien und Registrierungsschlüsseln ohne Änderungen.
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 Der Befehl `configure` legt die empfohlene Überwachungsrichtlinie und Dateigröße des Windows-Ereignisprotokolls fest.
 
@@ -46,6 +58,27 @@ Die vom Australian Signals Directorate empfohlenen Einstellungen ohne Bestätigu
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+Konfiguriert die IIS-Protokollierung und die zugehörige Windows-Überwachung.
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+Konfiguriert die Überwachungsrichtlinie und gezielte SACL-Einträge.
+
+`.\WELA.ps1 configure-sacl`
+
+### Sicherung und Wiederherstellung
+
+Führen Sie die Befehle als Administrator aus. Beide Konfigurationsbefehle sichern die betroffenen Einstellungen lokal. Verwenden Sie die ID des jeweiligen Befehls auf demselben Computer. Die Wiederherstellung von `W3cLogging` stoppt IIS und setzt die serverweite IIS-Konfiguration zurück.
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### `update-rules`-Befehlsbeispiele

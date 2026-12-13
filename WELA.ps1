@@ -5,14 +5,14 @@
     [string]$Baseline,
     [switch]$Auto,
     [switch]$Help,
-    [string]$IisAuditAction = "Audit",
-    [string[]]$IisAuditControl,
-    [string]$IisAuditBackup,
+    [string]$Action = "Configure",
+    [string[]]$Control,
+    [string]$Backup,
     [switch]$IncludeNoisy,
     [switch]$MigrateServiceAuditing
 )
 
-$WELAVersion     = "2.2.0"
+$WELAVersion     = "3.0.0"
 $WELAReleaseName = "IIS Armageddon Release"
 
 # 実行時のカレントディレクトリに依存しないよう、すべてスクリプトの場所を基準にする
@@ -490,7 +490,7 @@ function Get-WelaSaclObservations {
         Read-WelaSaclObjects (Get-WelaSaclObjects $perUser $userProfile $root) $Policies
     }
 
-    # The separate iis-auditing command owns these dynamic, versioned objects.
+    # The separate configure-iis command owns these dynamic, versioned objects.
     # The read-only check does not change web-server settings.
     $iis = @()
     $errorMessage = ''
@@ -503,12 +503,12 @@ function Get-WelaSaclObservations {
         if ($targets.Count) {
             foreach ($target in $targets) {
                 $target | Add-Member -NotePropertyName Key -NotePropertyValue $key
-                $target | Add-Member -NotePropertyName Group -NotePropertyValue 'iis-auditing'
+                $target | Add-Member -NotePropertyName Group -NotePropertyValue 'configure-iis'
             }
             Read-WelaSaclObjects $targets $Policies
         } else {
             [pscustomobject]@{
-                Key = $key; Group = 'iis-auditing'; Kind = $kind; Object = $key
+                Key = $key; Group = 'configure-iis'; Kind = $kind; Object = $key
                 Rights = ''; SuccessMask = 0; FailureMask = 0; Policy = $Policies[$kind]
                 Sacl = $(if ($errorMessage) { 'Unknown' } else { 'Absent' }); Detail = $errorMessage
             }
@@ -621,7 +621,7 @@ function Get-WelaSaclReport {
         $map = @(Import-Csv -LiteralPath $script:SaclRulesPath -Encoding UTF8 -ErrorAction Stop)
         if ($UseCached -or -not (TestWindows)) { throw 'Cached or non-Windows audit. Live SACLs are unknown.' }
         if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell to audit both registry views.' }
-        $config = Get-Content -Raw -LiteralPath $script:SaclTargetsPath -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        $config = Read-WelaSaclCatalog
         $privileges = Enable-WelaPrivilege -Privileges 'SeSecurityPrivilege'
         if (-not $privileges.SeSecurityPrivilege) { throw 'SeSecurityPrivilege is unavailable.' }
         $policies = Get-WelaSaclPolicies
@@ -1874,6 +1874,13 @@ $logo = @"
   by Yamato Security
 "@
 
+function Read-WelaSaclCatalog {
+    if (-not (Test-Path -LiteralPath $script:SaclTargetsPath -PathType Leaf -ErrorAction Stop)) {
+        throw "Missing config: $script:SaclTargetsPath. Run './WELA.ps1 update-rules' to download it, or reinstall WELA."
+    }
+    Get-Content -LiteralPath $script:SaclTargetsPath -Encoding UTF8 -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+}
+
 # Use the same target definitions for configuration and verification. The optional
 # sections are additive and existing-only. Older versions ignore these sections.
 function Get-WelaSaclDefinitions {
@@ -2019,6 +2026,7 @@ function Get-WelaSaclObjects {
             $reason = $detail
             if ($def.Kind -eq 'Registry') {
                 $display = $name -replace '^MACHINE\\','HKLM:\' -replace '^USERS\\','HKU\'
+                if ($userProfile) { $display = "HKU\$($userProfile.Sid)\$($def.Path)" }
             } elseif (-not $status) {
                 try {
                     $directory = Test-WelaLocalSaclPath $name
@@ -2030,13 +2038,14 @@ function Get-WelaSaclObjects {
                 NativeName = $name; NativeType = $(if ($def.Kind -eq 'Registry') { 4 } else { 1 })
                 Mask = $def.Mask; Flags = $def.Flags; Rights = $def.Rights; Note = $def.Note
                 Provision = $def.Provision; Status = $status; Detail = $reason
+                ProfileSid = $userProfile.Sid; ProfilePath = $userProfile.Path
             }
         }
     }
 }
 
 function Set-WelaSaclFiles {
-    param($Objects)
+    param($Objects, $Journal)
     foreach ($target in $Objects) {
         $label = $target.Display
         if ($target.Status) {
@@ -2044,18 +2053,13 @@ function Set-WelaSaclFiles {
             else { Write-Host "[SKIPPED] $label : $($target.Detail)" -ForegroundColor DarkYellow }
             continue
         }
-        try {
-            # The existing IIS native API writes SACL_SECURITY_INFORMATION only.
-            $change = Get-WelaIisSaclChange $target
-            if ($change.Before -ceq $change.After) {
-                Write-Host "[SKIPPED] $label : SACL already present" -ForegroundColor Yellow
-                continue
-            }
-            $null = Test-WelaLocalSaclPath $target.NativeName
-            Set-WelaIisSaclImage $target $change.After
-            if (-not (Test-WelaIisSaclCompliant @(Read-WelaIisSaclAces $target) $target)) { throw 'SACL read-back failed.' }
-            Write-Host "[OK] $label  ($($target.Note))" -ForegroundColor Green
-        } catch { Write-Host "[ERROR] $label : $_" -ForegroundColor Red }
+        $change = Get-WelaIisSaclChange $target
+        if ($change.Before -ceq $change.After) {
+            Write-Host "[SKIPPED] $label : SACL already present" -ForegroundColor Yellow
+            continue
+        }
+        Set-WelaBackedUpSacl $Journal $target $change
+        Write-Host "[OK] $label  ($($target.Note))" -ForegroundColor Green
     }
 }
 
@@ -2100,52 +2104,72 @@ function Test-WelaAuditRulePresent {
     return ($required -gt 0 -and ($Observation.SuccessMask -band $required) -eq $required)
 }
 
-function Set-RegistryAuditSacl {
-    # Add an audit SACL to a registry key using the .NET RegistryKey API. Get-Acl/Set-Acl -Audit is
-    # unreliable on the registry provider, so we open the key with the .NET API (which honors the
-    # enabled SeSecurityPrivilege for SACL read/write). CreateSubKey is idempotent - it opens the key
-    # if it exists and provisions it if absent, so an ASEP created later still inherits the audit ACE.
-    # -NoProvision skips an absent key instead: for some keys the empty key itself changes Windows
-    # behavior (for example Control\MiniNt or Windows Error Reporting\LocalDumps).
-    # -Propagation NoPropagateInherit limits an inheritable ACE to the key's immediate subkeys.
-    param($BaseKey, [string]$SubPath, $Rights, $Inh, [string]$Sid, $AuditFlags, [string]$Label, [string]$Note,
-          [switch]$NoProvision, [System.Security.AccessControl.PropagationFlags]$Propagation = 'None')
-    $rk = $null
-    try {
-        # OpenSubKey has the RegistryRights overload (CreateSubKey does not); provision absent keys first.
-        $rights2 = [System.Security.AccessControl.RegistryRights]"ReadPermissions,ChangePermissions"
-        try { $rk = $BaseKey.OpenSubKey($SubPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights2) }
-        catch [System.Security.SecurityException] {
-            # Keys owned by TrustedInstaller or SYSTEM deny Administrators WRITE_DAC. Writing the SACL
-            # only needs SeSecurityPrivilege, so open them with ReadPermissions instead.
-            # (.NET only lets SetAccessControl run on a key opened as ReadWriteSubTree.)
-            $rights2 = [System.Security.AccessControl.RegistryRights]"ReadPermissions"
-            $rk = $BaseKey.OpenSubKey($SubPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights2)
-        }
-        if (-not $rk -and $NoProvision) {
-            Write-Host "[SKIPPED] $Label : not present on this host (not created)" -ForegroundColor DarkYellow; return
-        }
-        if (-not $rk) {
-            $created = $BaseKey.CreateSubKey($SubPath)   # provision absent ASEP so a later write inherits the SACL
-            if ($created) { $created.Close() }
-            $rk = $BaseKey.OpenSubKey($SubPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights2)
-        }
-        if (-not $rk) { Write-Host "[ERROR] $Label : cannot open/create key" -ForegroundColor Red; return }
-        $sec = $rk.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Audit)
-        $existing = $sec.GetAuditRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
-            $_.IdentityReference.Value -eq $Sid -and (([int]$_.RegistryRights -band [int]$Rights) -eq [int]$Rights) -and ($_.InheritanceFlags -eq $Inh) -and ($_.PropagationFlags -eq $Propagation) -and (($_.AuditFlags -band $AuditFlags) -eq $AuditFlags) }
-        if ($existing) { Write-Host "[SKIPPED] $Label : SACL already present ($Note)" -ForegroundColor Yellow; return }
-        $rule = New-Object System.Security.AccessControl.RegistryAuditRule((New-Object System.Security.Principal.SecurityIdentifier($Sid)), $Rights, $Inh, $Propagation, $AuditFlags)
-        $sec.AddAuditRule($rule)
-        $rk.SetAccessControl($sec)
-        Write-Host "[OK] $Label  ($Note)" -ForegroundColor Green
-    }
+function Set-WelaRegistrySacl {
+    # Use the same raw SACL-only writer as files and services. RegistryAuditRule
+    # can coalesce an existing ACE with the new one, complicating rollback.
+    param($Target, $Journal)
+    $label = $Target.Display
+    try { $change = Get-WelaIisSaclChange $Target -ExplicitScope }
     catch {
-        if ("$_" -match 'access is not allowed|Requested registry access|unauthorized operation') {
-            Write-Host "[SKIPPED] $Label : access denied (protected key, e.g. Defender Tamper Protection)" -ForegroundColor DarkYellow
-        } else { Write-Host "[ERROR] $Label : $_" -ForegroundColor Red }
+        if ((Get-WelaSaclErrorState $_.Exception) -ne 'Absent') { throw }
+        if (-not $Target.Provision) {
+            Write-Host "[SKIPPED] $label : not present on this host (not created)" -ForegroundColor DarkYellow
+            return
+        }
+        # Record the absence before provisioning. A rollback never deletes
+        # registry keys, even if they were empty when WELA created them.
+        Write-WelaSaclRecord $Journal @{ Group = 'Provision'; Key = $label }
+        if ($Target.NativeName.StartsWith('USERS\')) { $base = [Microsoft.Win32.Registry]::Users }
+        else { $base = [Microsoft.Win32.Registry]::LocalMachine }
+        $key = $base.CreateSubKey(($Target.NativeName -split '\\',2)[1])
+        if (-not $key) { throw "Cannot provision $label." }
+        $key.Close()
+        $change = Get-WelaIisSaclChange $Target -ExplicitScope
     }
-    finally { if ($rk) { $rk.Close() } }
+    if ($change.Before -ceq $change.After) {
+        Write-Host "[SKIPPED] $label : SACL already present ($($Target.Note))" -ForegroundColor Yellow
+        return
+    }
+    if ((Set-WelaBackedUpSacl $Journal $Target $change) -eq 'Protected') {
+        Write-Host "[SKIPPED] $label : Windows denied the registry audit write. Check coverage with audit-sacl." -ForegroundColor DarkYellow
+        return
+    }
+    Write-Host "[OK] $label  ($($Target.Note))" -ForegroundColor Green
+}
+
+function Invoke-WelaSaclHiveCommand {
+    param([string[]]$Arguments)
+    # In Windows PowerShell 5.1, redirected native stderr can terminate the
+    # caller before it sees reg.exe's exit code. Scope the preferences to this call.
+    $reg = Get-Command -Name "$env:SystemRoot\System32\reg.exe" -CommandType Application -ErrorAction Stop
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = & $reg @Arguments 2>&1
+    [pscustomobject]@{ ExitCode = $LASTEXITCODE; Message = (@($output) -join ' ') }
+}
+
+function Open-WelaSaclProfile {
+    param($UserProfile)
+    if ($UserProfile.Loaded) { return $UserProfile.Sid }
+    $hive = "$($UserProfile.Path)\NTUSER.DAT"
+    if (Test-WelaLocalSaclPath $hive) { throw 'Expected NTUSER.DAT to be a file.' }
+    $mount = "WELA_$([guid]::NewGuid().ToString('N'))"
+    $result = Invoke-WelaSaclHiveCommand @('load', "HKU\$mount", $hive)
+    if ($result.ExitCode -ne 0) { throw "Cannot load profile $($UserProfile.Sid) ($($result.Message))." }
+    return $mount
+}
+
+function Close-WelaSaclProfile {
+    param([string]$Mount)
+    if ($Mount -cnotmatch '\AWELA_[a-f0-9]{32}\z') { return }
+    for ($i = 0; $i -lt 2; $i++) {
+        if ($i) { Start-Sleep -Milliseconds 500 }
+        [gc]::Collect()
+        [gc]::WaitForPendingFinalizers()
+        $result = Invoke-WelaSaclHiveCommand @('unload', "HKU\$Mount")
+        if ($result.ExitCode -eq 0) { return }
+    }
+    throw "Could not unload hive HKU\$Mount after two attempts. Check whether it remains mounted. $($result.Message)"
 }
 
 # A registry audit entry has no owner or provenance. Only the two well-known
@@ -2199,7 +2223,7 @@ function Test-WelaExplicitServiceEntry {
 }
 
 function Set-WelaServiceEntry {
-    param($Target, [switch]$AllowAbsent)
+    param($Target, [switch]$AllowAbsent, $Journal, [switch]$SkipDeniedWrite)
     # Only the initial lookup can establish absence. A key disappearing between
     # the first read, the write and verification is an incomplete installation.
     try { $change = Get-WelaIisSaclChange $Target -ExplicitScope }
@@ -2208,20 +2232,17 @@ function Set-WelaServiceEntry {
         throw
     }
     if ($change.Before -ceq $change.After) { return 'Present' }
-    try { Set-WelaServiceImage $Target $change }
-    catch {
-        $errorCode = $_.Exception.GetBaseException()
-        # Windows can protect these Defender keys even from elevated SACL writes.
-        # Only a denied *write* with a readable, uncovered key can be skipped.
-        # If it inherits an audit entry, removing the parent might lose coverage.
-        if ($errorCode -is [ComponentModel.Win32Exception] -and $errorCode.NativeErrorCode -eq 5 -and
-            (Test-WelaDefenderServiceTarget $Target)) {
+    if ((Set-WelaServiceImage $Target $change -Journal $Journal) -eq 'Protected') {
+        # Ordinary runs leave inherited entries intact. Migration must prove
+        # that removing a parent entry cannot lose coverage on a protected key.
+        if ($SkipDeniedWrite) { return 'Protected' }
+        if (Test-WelaDefenderServiceTarget $Target) {
             $existing = @(Read-WelaIisSaclAces $Target)
             if (-not (Test-WelaInheritedServiceAudit $existing $Target)) {
                 return 'Protected'
             }
         }
-        throw
+        throw [ComponentModel.Win32Exception]::new(5)
     }
     if (-not (Test-WelaExplicitServiceEntry @(Read-WelaIisSaclAces $Target) $Target)) {
         throw 'The replacement audit entry did not read back.'
@@ -2230,10 +2251,8 @@ function Set-WelaServiceEntry {
 }
 
 function Set-WelaServiceImage {
-    param($Target, $Change)
-    $current = ConvertTo-WelaIisSaclImage (Read-WelaIisRawSacl $Target)
-    if ($current -cne $Change.Before) { throw "The SACL changed during configuration on $($Target.Display). Review it and retry." }
-    Set-WelaIisSaclImage $Target $Change.After
+    param($Target, $Change, $Journal)
+    Set-WelaBackedUpSacl $Journal $Target $Change
 }
 
 function Get-WelaLegacyServiceIndex {
@@ -2276,7 +2295,7 @@ function Assert-WelaServiceReplacements {
 }
 
 function Complete-WelaServiceMigration {
-    param($Roots, $Replacements, [switch]$Migrate)
+    param($Roots, $Replacements, [switch]$Migrate, $Journal)
     # A parent change can alter the inherited part of the child SACL. Plan and
     # apply the WinSock change first. Keep Services intact until the last write.
     $changes = @(foreach ($key in $script:WelaWinSockParameters, $script:WelaServicesRoot) {
@@ -2293,7 +2312,9 @@ function Complete-WelaServiceMigration {
     $applied = [Collections.Generic.List[object]]::new()
     try {
         foreach ($change in $changes) {
-            Set-WelaServiceImage $change.Target $change
+            if ((Set-WelaServiceImage $change.Target $change -Journal $Journal) -eq 'Protected') {
+                throw "Windows denied the migration write on $($change.Target.Display)."
+            }
             $applied.Add($change)
             $rows = @(Read-WelaIisSaclAces $change.Target)
             if (@(Get-WelaLegacyServiceIndex $rows $change.Mask).Count -or
@@ -2309,7 +2330,7 @@ function Complete-WelaServiceMigration {
             $restore = $change.Target.PSObject.Copy()
             $restore.Flags = 0xC2
             $restore.Mask = $change.Mask
-            try { $null = Set-WelaServiceEntry $restore }
+            try { $null = Set-WelaServiceEntry $restore -Journal $Journal }
             catch { Write-Host "[ERROR] Could not restore the legacy entry on $($restore.Display): $_" -ForegroundColor Red }
         }
         throw "Service audit migration failed. Check the affected keys. $problem"
@@ -2320,7 +2341,7 @@ function Complete-WelaServiceMigration {
 }
 
 function Set-WelaServiceAuditing {
-    param($Definitions, [switch]$Migrate)
+    param($Definitions, [switch]$Migrate, $Journal)
     $objects = @(Get-WelaSaclObjects $Definitions)
     $blocked = @($objects | Where-Object Status)
     if ($blocked.Count) { throw "Cannot enumerate service audit targets. No service entries changed. $($blocked[0].Detail)" }
@@ -2336,11 +2357,11 @@ function Set-WelaServiceAuditing {
             if ($seen.ContainsKey($id)) { continue }
             $seen[$id] = $true
             try {
-                $status = Set-WelaServiceEntry $target -AllowAbsent:($target.Display -ne $script:WelaServicesRoot)
+                $status = Set-WelaServiceEntry $target -Journal $Journal -AllowAbsent:($target.Display -ne $script:WelaServicesRoot) -SkipDeniedWrite:(-not $Migrate)
                 $counts[$status]++
                 if ($status -eq 'Absent') { continue }
                 if ($status -eq 'Protected') {
-                    Write-Host "[WARN] $($target.Display) : Windows denied the audit change. Check coverage with sacl-auditing." -ForegroundColor DarkYellow
+                    Write-Host "[WARN] $($target.Display) : Windows denied the audit change. Check coverage with audit-sacl." -ForegroundColor DarkYellow
                     continue
                 }
                 if ($Migrate -and $target.Group -eq 'default') { $replacements.Add($target) }
@@ -2348,6 +2369,7 @@ function Set-WelaServiceAuditing {
                     $roots[$target.Display] = $target
                 }
             } catch {
+                if ($Journal.Failed) { throw }
                 $counts.Failed++
                 $failed++
                 Write-Host "[ERROR] $($target.Display) : $($_.Exception.GetBaseException().Message)" -ForegroundColor Red
@@ -2361,165 +2383,98 @@ function Set-WelaServiceAuditing {
     }
     if ($failed) { throw "Could not verify $failed service audit target(s). No legacy entries were removed." }
     if ($Migrate -and -not $roots.ContainsKey($script:WelaServicesRoot)) { throw 'Cannot verify the Services replacement.' }
-    Complete-WelaServiceMigration $roots $replacements -Migrate:$Migrate
+    Complete-WelaServiceMigration $roots $replacements -Migrate:$Migrate -Journal $Journal
 }
 
 function Set-AuditSacl {
-    # Apply TARGETED audit SACLs (config/audit_sacl_targets.json) so File System (4663) / Registry (4657)
-    # / Handle Manipulation (4656) auditing fires only on the specific ASEP keys and sensitive files the
-    # detection rules watch - never globally. -Auto skips the confirmation prompt.
-    param([switch] $Auto, [switch] $IncludeNoisy, [switch] $MigrateServiceAuditing)
-
-    if (-not (TestWindows)) {
-        Write-Host "[ERROR] 'configure-sacl' changes Windows settings and can only run on Windows." -ForegroundColor Red; return
+    param([switch]$Auto, [switch]$IncludeNoisy, [switch]$MigrateServiceAuditing,
+          [string[]]$Control = @('AuditPolicy', 'Sacl'))
+    $ErrorActionPreference = 'Stop'
+    $priv = Enable-WelaPrivilege
+    if (-not $priv['SeSecurityPrivilege']) { throw 'SeSecurityPrivilege could not be enabled. Cannot apply audit settings.' }
+    $plan = @()
+    if ($Control -contains 'AuditPolicy') {
+        $plan += 'Enable success and failure auditing for File System, Registry and Handle Manipulation.'
     }
-    if (-not (TestAdministrator)) { Write-Error "This command requires Administrator privileges"; return }
-    if (-not (Test-Path $script:SaclTargetsPath)) {
-        Write-Host "[ERROR] Missing config: $script:SaclTargetsPath" -ForegroundColor Red
-        Write-Host "        Run './WELA.ps1 update-rules' to download it, or reinstall WELA." -ForegroundColor Red; return
+    if ($Control -contains 'Sacl') {
+        $targets = Read-WelaSaclCatalog
+        $definitions = @(Get-WelaSaclDefinitions $targets -IncludeNoisy:$IncludeNoisy)
+        if (-not $definitions.Count) { throw 'No SACL targets were configured.' }
+        $services = @($definitions | Where-Object Service)
+        if ($MigrateServiceAuditing) {
+            Assert-WelaServiceMigrationPlan $services
+            Write-Host '[WARN] After verification, replace matching broad Services and WinSock2 entries. Identical administrator entries cannot be distinguished.' -ForegroundColor DarkYellow
+        }
+        if ($IncludeNoisy) {
+            if (-not $targets.noisy) { throw 'Missing optional targets. Run update-rules first.' }
+            Write-Host '[WARN] Optional targets can produce many Security events, including service and browser reads.' -ForegroundColor DarkYellow
+        }
+        $plan += "Apply $($definitions.Count) targeted audit definitions. Missing provisionable registry keys will be kept after restore."
+        if ($definitions.User -contains $true) { $plan += 'Include local user profiles and the Default template. Offline hives may be mounted temporarily.' }
     }
-    if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
-        Write-Host "[ERROR] Run configure-sacl in 64-bit PowerShell to address both registry views." -ForegroundColor Red
+    foreach ($line in $plan) { Write-Host "  - $line" }
+    if (-not $Auto -and (Read-Host 'Apply changes? (Y/n)') -notin @('','Y','y')) {
+        Write-Host 'Aborted. Nothing was changed.' -ForegroundColor Yellow
         return
     }
-    $priv = Enable-WelaPrivilege
-    if (-not $priv['SeSecurityPrivilege']) {
-        Write-Host "[ERROR] SeSecurityPrivilege could not be enabled (removed by policy?). Cannot set SACLs - aborting." -ForegroundColor Red; return
-    }
-    if (-not $priv['SeBackupPrivilege'] -or -not $priv['SeRestorePrivilege']) {
-        Write-Host "[WARN] Backup/Restore privilege not fully enabled; offline per-user hives (reg load) may be skipped." -ForegroundColor DarkYellow
-    }
-    $targets = Get-Content -LiteralPath $script:SaclTargetsPath -Encoding UTF8 -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-    $definitions = @(Get-WelaSaclDefinitions $targets -IncludeNoisy:$IncludeNoisy)
-    if (-not $definitions.Count) { throw 'No SACL targets were configured.' }
-    $services = @($definitions | Where-Object Service)
-    if ($MigrateServiceAuditing) {
-        Assert-WelaServiceMigrationPlan $services
-        Write-Host '[WARN] After verification, replace matching broad Services and WinSock2 entries. Identical administrator entries cannot be distinguished.' -ForegroundColor DarkYellow
-    }
-    if ($IncludeNoisy) {
-        if (-not $targets.noisy) { throw 'Missing optional targets. Run update-rules first.' }
-        Write-Host '[WARN] Optional targets can produce many Security events, including service and browser reads.' -ForegroundColor DarkYellow
-        $entries = @(foreach ($source in $targets, $targets.noisy) {
-            foreach ($entry in $source.user_registry_existing) { $entry }
-        })
-        $targets | Add-Member -NotePropertyName user_registry_existing -NotePropertyValue $entries -Force
-    }
-    $regN = @($definitions | Where-Object { -not $_.User -and $_.Kind -eq 'Registry' }).Count
-    $fileN = @($definitions | Where-Object { -not $_.User -and $_.Kind -eq 'FileSystem' }).Count
 
-    if (-not $Auto) {
-        $resp = Read-Host "This enables File System/Registry/Handle auditing and sets targeted SACLs on $regN registry targets, $fileN files, plus per-user objects across all profiles (and Default). Proceed? (Y/n)"
-        if ($resp -notin @('','Y','y')) { Write-Host "Aborted." -ForegroundColor Yellow; return }
-    }
-
-    $everyone   = New-Object System.Security.Principal.SecurityIdentifier("S-1-1-0")
-    $auditFlags = [System.Security.AccessControl.AuditFlags]"Success,Failure"
-
-    # 1) Enable ONLY the object-access subcategories these SACLs need (by GUID, locale-independent).
-    Write-Host "Enabling Object Access subcategories (File System, Registry, Handle Manipulation)..."
-    $subs = @(
-        @{Name="File System";         GUID="0CCE921D-69AE-11D9-BED3-505054503030"},
-        @{Name="Registry";            GUID="0CCE921E-69AE-11D9-BED3-505054503030"},
-        @{Name="Handle Manipulation"; GUID="0CCE9223-69AE-11D9-BED3-505054503030"}
-    )
-    $subFailed = $false
-    foreach ($s in $subs) {
-        $p = Start-Process -FilePath "auditpol.exe" -ArgumentList "/set /subcategory:{$($s.GUID)} /success:enable /failure:enable" -Wait -PassThru -NoNewWindow -RedirectStandardOutput "NUL"
-        if ($p.ExitCode -eq 0) { Write-Host "[OK] subcategory: $($s.Name)" -ForegroundColor Green }
-        else { $subFailed = $true; Write-Host "[ERROR] subcategory: $($s.Name) (ExitCode $($p.ExitCode)) -- its SACLs will NOT produce events" -ForegroundColor Red }
-    }
-    Write-Host ""
-
-    # 2) Machine registry SACLs (absent keys are provisioned so future writes are audited)
-    Write-Host "Applying targeted machine REGISTRY audit SACLs..."
-    foreach ($t in $definitions) {
-        if ($t.User -or $t.Kind -ne 'Registry' -or $t.Service) { continue }
-        if ($t.Path -match 'Wow6432Node' -and -not [Environment]::Is64BitOperatingSystem) { continue }
-        $inh = if ($t.Flags -band 2) { [Security.AccessControl.InheritanceFlags]::ContainerInherit } else { [Security.AccessControl.InheritanceFlags]::None }
-        $prop = if ($t.Flags -band 4) { 'NoPropagateInherit' } else { 'None' }
-        $sub = $t.Path -replace '^HKLM:\\', ''
-        Set-RegistryAuditSacl -BaseKey ([Microsoft.Win32.Registry]::LocalMachine) -SubPath $sub -Rights ([Security.AccessControl.RegistryRights]$t.Mask) -Inh $inh -Propagation $prop -NoProvision:(-not $t.Provision) -Sid $everyone.Value -AuditFlags $auditFlags -Label $t.Path -Note $t.Note
-    }
-    Write-Host ""
-
-    # 3) Machine file / directory SACLs (absent sensitive files are skipped, never created)
-    Write-Host "Applying targeted machine FILE audit SACLs..."
-    $fileDefs = @($definitions | Where-Object { $_.Kind -eq 'FileSystem' })
-    Set-WelaSaclFiles (Get-WelaSaclObjects $fileDefs)
-    Write-Host ""
-
-    # 4) Per-user objects across every profile (+ Default template, so future users inherit the SACL)
-    $hasUserKeys = @($definitions | Where-Object { $_.User -and $_.Kind -eq 'Registry' }).Count -gt 0
-    if ($hasUserKeys -or @($fileDefs | Where-Object User).Count -gt 0) {
-        Write-Host "Enumerating user profiles for per-user SACLs..."
-        $profiles = Get-WelaUserProfiles
-        Write-Host "Found $($profiles.Count) profile(s) (incl. Default template)."; Write-Host ""
-
-        foreach ($prof in $profiles) {
-            Set-WelaSaclFiles (Get-WelaSaclObjects $fileDefs $prof)
-        }
-
-        if ($hasUserKeys) {
-            foreach ($prof in $profiles) {
-                $loadedHere = $false; $mount = $null
-                if ($prof.Loaded) {
-                    $userRoot = $prof.Sid
-                } else {
-                    $hive = "$($prof.Path)\NTUSER.DAT"
-                    try {
-                        if (Test-WelaLocalSaclPath $hive) { throw 'Expected NTUSER.DAT to be a file.' }
-                    } catch {
-                        Write-Host "[SKIPPED] hive $($prof.Sid) : $_" -ForegroundColor DarkYellow
-                        continue
-                    }
-                    $mount = "WELA_$([guid]::NewGuid().ToString('N'))"
-                    $out = & "$env:SystemRoot\System32\reg.exe" load "HKU\$mount" "$hive" 2>&1
-                    if ($LASTEXITCODE -ne 0) { Write-Host "[SKIPPED] hive $($prof.Sid) : cannot load ($out)" -ForegroundColor DarkYellow; continue }
-                    $loadedHere = $true
-                    $userRoot = $mount
+    $journal = New-WelaSaclBackup
+    try {
+        if ($Control -contains 'AuditPolicy') { Enable-WelaSaclPolicies $journal }
+        if ($Control -contains 'Sacl') {
+            $ordinary = @($definitions | Where-Object { -not $_.Service })
+            $failed = 0
+            $unloadFailures = 0
+            $profiles = @()
+            if ($ordinary.User -contains $true) {
+                Write-Host 'Enumerating user profiles for per-user SACLs...'
+                $profiles = @(Get-WelaUserProfiles)
+                Write-Host "Found $($profiles.Count) profile(s) (incl. Default template)."
+            }
+            # First the machine, then one profile at a time. The same validated
+            # target expansion is used in audit-sacl and in restore.
+            foreach ($prof in (@($null) + $profiles)) {
+                $userRoot = $null
+                if ($prof -and @($ordinary | Where-Object { $_.User -and $_.Kind -eq 'Registry' }).Count) {
+                    try { $userRoot = Open-WelaSaclProfile $prof }
+                    catch { Write-Host "[SKIPPED] hive $($prof.Sid) : $_" -ForegroundColor DarkYellow }
                 }
                 try {
-                    foreach ($t in $targets.user_registry) {
-                        $rights = [System.Security.AccessControl.RegistryRights]($t.rights -join ",")
-                        $inh = if ($t.inherit) { [System.Security.AccessControl.InheritanceFlags]"ContainerInherit" } else { [System.Security.AccessControl.InheritanceFlags]"None" }
-                        Set-RegistryAuditSacl -BaseKey ([Microsoft.Win32.Registry]::Users) -SubPath "$userRoot\$($t.key)" -Rights $rights -Inh $inh -Sid $everyone.Value -AuditFlags $auditFlags -Label "HKU\$userRoot\$($t.key)" -Note "$($t.note) [$($prof.Sid)]"
-                    }
-                    foreach ($t in $targets.user_registry_existing) {
-                        $rights = [System.Security.AccessControl.RegistryRights]($t.rights -join ",")
-                        $inh = if ($t.inherit) { [System.Security.AccessControl.InheritanceFlags]"ContainerInherit" } else { [System.Security.AccessControl.InheritanceFlags]"None" }
-                        Set-RegistryAuditSacl -BaseKey ([Microsoft.Win32.Registry]::Users) -SubPath "$userRoot\$($t.key)" -Rights $rights -Inh $inh -NoProvision -Sid $everyone.Value -AuditFlags $auditFlags -Label "HKU\$userRoot\$($t.key)" -Note "$($t.note) [$($prof.Sid)]"
-                    }
-                }
-                finally {
-                    if ($loadedHere) {
-                        # release .NET handles before unloading, or 'reg unload' fails and the hive stays mounted
-                        [gc]::Collect(); [gc]::WaitForPendingFinalizers()
-                        $u = & "$env:SystemRoot\System32\reg.exe" unload "HKU\$mount" 2>&1
-                        if ($LASTEXITCODE -ne 0) {
-                            Start-Sleep -Milliseconds 500; [gc]::Collect(); [gc]::WaitForPendingFinalizers()
-                            $u = & "$env:SystemRoot\System32\reg.exe" unload "HKU\$mount" 2>&1
-                            if ($LASTEXITCODE -ne 0) { Write-Host "[ERROR] could not unload hive HKU\$mount (it remains mounted!): $u" -ForegroundColor Red }
+                    foreach ($target in (Get-WelaSaclObjects $ordinary $prof $userRoot)) {
+                        if ($target.Status -eq 'Offline') { continue }
+                        try {
+                            if ($target.Kind -eq 'Registry') { Set-WelaRegistrySacl $target $journal }
+                            else { Set-WelaSaclFiles $target $journal }
+                        } catch {
+                            if ($journal.Failed) { throw }
+                            $failed++
+                            Write-Host "[ERROR] $($target.Display) : $_" -ForegroundColor Red
                         }
+                    }
+                } finally {
+                    # Cleanup must not mask a backup failure or prevent work on
+                    # other profiles. Report the mount so an operator can check it.
+                    try { Close-WelaSaclProfile $userRoot }
+                    catch {
+                        $unloadFailures++
+                        Write-Host "[ERROR] Profile $($prof.Sid): $_" -ForegroundColor Red
                     }
                 }
             }
+            if ($services.Count) {
+                $migrate = $MigrateServiceAuditing -and -not ($failed -or $unloadFailures)
+                if ($MigrateServiceAuditing -and -not $migrate) {
+                    Write-Host '[WARN] Earlier errors prevented migration. Legacy service audit entries will be kept.' -ForegroundColor DarkYellow
+                }
+                Set-WelaServiceAuditing $services -Migrate:$migrate -Journal $journal
+            }
+            if ($failed -or $unloadFailures) {
+                throw "Audit target failures: $failed. Profile hive unload failures: $unloadFailures. Review the errors above."
+            }
         }
-        Write-Host ""
-    }
-
-    if ($services.Count) {
-        if ($MigrateServiceAuditing -and $subFailed) { throw 'Audit policy update failed. Existing service entries were retained.' }
-        Set-WelaServiceAuditing $services -Migrate:$MigrateServiceAuditing
-    }
-
-    if ($subFailed) {
-        Write-Host "WARNING: one or more Object Access subcategories failed to enable -- SACLs on the affected class will NOT produce events. Fix the auditpol error above and re-run." -ForegroundColor Red
-    } else {
-        Write-Host "Finished applying targets. Review skipped or failed objects and run sacl-auditing to check coverage." -ForegroundColor Cyan
-    }
-    Write-Host "Per-user scope includes local profiles and the Default template. Absent files were skipped." -ForegroundColor DarkCyan
-    Write-Host "Not covered: folder-redirected AppData on network shares, and mandatory profiles." -ForegroundColor DarkCyan
+        if ($journal.Count -eq $journal.Skipped.Count) { Write-Host 'No audit settings changed for the selected controls.' }
+        Write-Host 'Finished applying targets. Review skipped objects and run audit-sacl to check coverage.' -ForegroundColor Cyan
+    } finally { Complete-WelaSaclBackup $journal }
 }
 
 function Get-WelaUserProfiles {
@@ -2551,7 +2506,7 @@ function Get-WelaUserProfiles {
 }
 
 # ---------------------------------------------------------------------------------------------
-# iis-auditing: the logging that the NemesIIS (CVE-2026-142748) and IIS2Bleed (CVE-2026-145705)
+# audit-iis: the logging that the NemesIIS (CVE-2026-142748) and IIS2Bleed (CVE-2026-145705)
 # detections need on an IIS server.
 # - The Hayabusa rules read Security 4663, which Windows writes only when File System/Registry
 #   success auditing is enabled AND the object has an audit entry (SACL).
@@ -2561,12 +2516,18 @@ function Get-WelaUserProfiles {
 # ---------------------------------------------------------------------------------------------
 $WelaIisFileSystemGuid = '0CCE921D-69AE-11D9-BED3-505054503030'
 $WelaIisRegistryGuid   = '0CCE921E-69AE-11D9-BED3-505054503030'
+$WelaSaclWriteGuids = [ordered]@{
+    'File System' = $WelaIisFileSystemGuid
+    'Registry' = $WelaIisRegistryGuid
+    'Handle Manipulation' = '0CCE9223-69AE-11D9-BED3-505054503030'
+}
 $WelaSaclPolicyGuids = @{
     Registry = $WelaIisRegistryGuid
     FileSystem = $WelaIisFileSystemGuid
     DetailedFileShare = '0CCE9244-69AE-11D9-BED3-505054503030'
 }
 $WelaIisEveryone       = 'S-1-1-0'
+$WelaSaclBackupPattern = '\AWELA-SACL-[0-9]{8}-[0-9]{6}-[a-f0-9]{12}\z'
 $WelaIisBackupPattern  = '\AWELA-[0-9]{8}-[0-9]{6}-[a-f0-9]{12}\z'
 # c-uri is cs-uri-stem plus cs-uri-query. The IIS2Bleed rules also match sc-status, sc-substatus
 # and sc-win32-status, and its correlation groups requests by c-ip within a time window.
@@ -2859,7 +2820,7 @@ function Get-WelaIisSaclTargets {
             $detail = $entry.Problem
         } elseif ($entry.Loaded -eq $false) {
             $status = 'Offline'
-            $detail = "The user profile of $($entry.Account) is not loaded, so its audit entry cannot be read or added. Request a page from the application pool, then run iis-auditing again. An entry added earlier stays in the profile."
+            $detail = "The user profile of $($entry.Account) is not loaded, so its audit entry cannot be read or added. Request a page from the application pool, then run audit-iis again. An entry added earlier stays in the profile."
         }
         $targets += [pscustomobject]@{
             Kind = 'Registry'; Display = $display; NativeName = $path; NativeType = 4
@@ -3449,7 +3410,7 @@ function Get-WelaIisScopeState {
     }
     $current = Read-WelaIisCentralLog
     $expected = if ($Scope.Id -eq 'Central W3C log') { 'CentralW3C' } else { 'Site' }
-    if ($current.Mode -ne $expected) { throw "centralLogFileMode changed to '$($current.Mode)'; run Audit again." }
+    if ($current.Mode -ne $expected) { throw "centralLogFileMode changed to '$($current.Mode)'; run audit-iis again." }
     if ($expected -eq 'CentralW3C') { return [pscustomobject]@{ LogFile = $current.LogFile } }
     $defaults = Read-WelaIisSiteDefaults
     if ($Scope.Id -eq 'Site defaults') { return [pscustomobject]@{ LogFile = $defaults } }
@@ -3464,17 +3425,18 @@ function Test-WelaIisScopeCompliant {
     return (@(Get-WelaIisLogFileMissing $State.LogFile).Count -eq 0)
 }
 
-function Get-WelaIisBackupDirectory {
+function Get-WelaBackupDirectory {
     # ProgramData permits ordinary users to create subdirectories. Create with the
     # final ACL atomically and reject a pre-created directory we cannot trust.
-    param([switch]$Create, [switch]$AllowMissing)
-    $path = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'WELA-IisAuditing'
+    param([switch]$Create, [switch]$AllowMissing, [switch]$Sacl)
+    $name = if ($Sacl) { 'WELA-SaclAuditing' } else { 'WELA-IisAuditing' }
+    $path = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) $name
     $directory = [IO.DirectoryInfo]::new($path)
     $acl = [Security.AccessControl.DirectorySecurity]::new()
     $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
     if (-not $directory.Exists) {
         if ($AllowMissing -and -not (Test-Path -LiteralPath $path -ErrorAction Stop)) { return }
-        if (-not $Create) { throw "No WELA IIS backup directory found at $path." }
+        if (-not $Create) { throw "No WELA backup directory found at $path." }
         if ($PSVersionTable.PSEdition -eq 'Desktop') { $directory.Create($acl) }
         else { [IO.FileSystemAclExtensions]::Create($directory, $acl) }
         $directory.Refresh()
@@ -3488,12 +3450,415 @@ function Get-WelaIisBackupDirectory {
     return $path
 }
 
+# configure-sacl can touch hundreds of targets. An offline profile may not be
+# mounted until late in the run. Save and verify each preimage BEFORE its write,
+# without serializing all earlier entries again or keeping all hives loaded.
+function New-WelaSaclBackup {
+    $id = 'WELA-SACL-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture) + '-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    [pscustomobject]@{
+        Id = $id; File = $null; Count = 0; Failed = $false
+        Skipped = [Collections.Generic.List[int]]::new()
+        Latest = @{}
+    }
+}
+
+function Read-WelaSaclRecord {
+    param($File, [string]$Id, [int]$Index)
+    $reader = [IO.BinaryReader]::new($File, [Text.Encoding]::UTF8, $true)
+    try {
+        $length = $reader.ReadInt32()
+        # Two base64-encoded 64 KiB ACLs plus the path and metadata.
+        if ($length -le 0 -or $length -gt 1MB -or $length -gt ($File.Length - $File.Position)) {
+            throw 'Truncated or invalid SACL backup record.'
+        }
+        $bytes = $reader.ReadBytes($length)
+        $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.Sacl.v1.$Id.$Index")
+        $plain = [Security.Cryptography.ProtectedData]::Unprotect($bytes, $entropy, 'LocalMachine')
+        return [Text.Encoding]::UTF8.GetString($plain)
+    } finally { $reader.Dispose() }
+}
+
+function Write-WelaSaclRecord {
+    param($Journal, $Record)
+    $ErrorActionPreference = 'Stop'
+    if (-not $Journal -or $Journal.Failed) { throw 'A verified SACL backup is required before making changes.' }
+    try {
+        if (-not $Journal.File) {
+            if ($Journal.Id -cnotmatch $script:WelaSaclBackupPattern) { throw 'Invalid SACL backup ID.' }
+            Add-Type -AssemblyName System.Security
+            $path = Join-Path (Get-WelaBackupDirectory -Sacl -Create) "$($Journal.Id).backup"
+            $Journal.File = [IO.File]::Open($path, 'CreateNew', 'ReadWrite', 'None')
+        }
+        $file = $Journal.File
+        $offset = $file.Length
+        $json = ConvertTo-Json -InputObject $Record -Depth 6 -Compress
+        $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.Sacl.v1.$($Journal.Id).$($Journal.Count)")
+        $bytes = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($json), $entropy, 'LocalMachine')
+        $size = [BitConverter]::GetBytes([int]$bytes.Length)
+        try {
+            $file.Write($size, 0, $size.Length)
+            $file.Write($bytes, 0, $bytes.Length)
+            $file.Flush($true)
+            $file.Position = $offset
+            if ((Read-WelaSaclRecord $file $Journal.Id $Journal.Count) -cne $json) { throw 'SACL backup verification failed.' }
+        } catch {
+            # Preserve all previously verified records if the disk fills up.
+            $file.SetLength($offset)
+            throw
+        }
+        $Journal.Count++
+    } catch {
+        $Journal.Failed = $true
+        throw "Could not secure SACL backup $($Journal.Id). No further settings will be changed. $_"
+    }
+}
+
+function Complete-WelaSaclBackup {
+    param($Journal)
+    if (-not $Journal.File) { return }
+    # A repeat run on a protected host can consist entirely of denied writes.
+    # Discard only this run's empty journal, never an earlier restore point.
+    if (-not $Journal.Failed -and $Journal.Count -eq $Journal.Skipped.Count) {
+        $path = $Journal.File.Name
+        $Journal.File.Dispose()
+        [IO.File]::Delete($path)
+        return
+    }
+    try {
+        if (-not $Journal.Failed) {
+            Write-WelaSaclRecord $Journal @{ Group = 'Complete'; Skipped = $Journal.Skipped.ToArray() }
+        }
+    } finally {
+        $Journal.File.Dispose()
+        if ($Journal.Count -gt $Journal.Skipped.Count) {
+            if ($Journal.Failed) { Write-Host "[WARN] Incomplete backup: $($Journal.Id)" -ForegroundColor Yellow }
+            else { Write-Host "[OK] Verified backup: $($Journal.Id)" -ForegroundColor Green }
+            Write-Host "Restore with: .\WELA.ps1 configure-sacl -Action Restore -Backup $($Journal.Id)"
+        }
+    }
+}
+
+function Read-WelaSaclBackup {
+    param([string]$Id)
+    $ErrorActionPreference = 'Stop'
+    if ($Id -cnotmatch $script:WelaSaclBackupPattern) { throw 'Invalid SACL backup ID.' }
+    $path = Join-Path (Get-WelaBackupDirectory -Sacl) "$Id.backup"
+    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing a redirected backup at $path." }
+    Add-Type -AssemblyName System.Security
+    $file = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+    $records = [Collections.Generic.List[object]]::new()
+    $complete = $false
+    try {
+        while ($file.Position -lt $file.Length) {
+            $record = ConvertFrom-Json -InputObject (Read-WelaSaclRecord $file $Id $records.Count)
+            if ($record.Group -eq 'Complete') {
+                if ($file.Position -ne $file.Length) { throw 'Unexpected data after SACL backup receipt.' }
+                foreach ($index in $record.Skipped) { $records[$index] = $null }
+                $complete = $true
+            } elseif ($record.Group -in 'Provision','Sacl','AuditPolicy') { $records.Add($record) }
+            else { throw 'Unrecognized SACL backup record.' }
+        }
+    } finally { $file.Dispose() }
+    if (-not $records.Count) { throw 'Empty SACL backup.' }
+    [pscustomobject]@{ Complete = $complete; Items = @($records | Where-Object { $_ }) }
+}
+
+# A service migration changes the parent and sometimes the same key twice.
+# Compare the exact explicit ACEs, including their order. Never replay inherited
+# entries from the backup over what Windows now inherits from the parent.
+function Get-WelaExplicitSaclImage {
+    param([string]$Image)
+    if (-not $Image) { return '' }
+    $acl = [Security.AccessControl.RawAcl]::new([Convert]::FromBase64String($Image), 0)
+    for ($i = $acl.Count - 1; $i -ge 0; $i--) {
+        if ([int]$acl[$i].AceFlags -band 0x10) { $acl.RemoveAce($i) }
+    }
+    if (-not $acl.Count) { return '' }
+    return ConvertTo-WelaIisSaclImage $acl
+}
+
+function Merge-WelaSaclImage {
+    param([string]$Original, $Current)
+    $result = if ($Original) { ,([Security.AccessControl.RawAcl]::new([Convert]::FromBase64String($Original), 0)) }
+    if ($null -ne $result) {
+        for ($i = $result.Count - 1; $i -ge 0; $i--) {
+            if ([int]$result[$i].AceFlags -band 0x10) { $result.RemoveAce($i) }
+        }
+    }
+    foreach ($ace in $Current) {
+        if (-not ([int]$ace.AceFlags -band 0x10)) { continue }
+        if ($null -eq $result) { $result = [Security.AccessControl.RawAcl]::new($Current.Revision, 1) }
+        $result.InsertAce($result.Count, $ace)
+    }
+    return ConvertTo-WelaIisSaclImage $result
+}
+
+# The same canonical ID is used for a loaded HKU hive and for a temporary
+# reg.exe mount. Do not persist the random mount name or a profile's data.
+function Set-WelaBackedUpSacl {
+    param($Journal, $Target, $Change)
+    $ErrorActionPreference = 'Stop'
+    $key = $Target.NativeName
+    if ($Target.ProfileSid) { $key = $key -replace '^USERS\\[^\\]+\\', "USERS\$($Target.ProfileSid)\" }
+    $before = Get-WelaExplicitSaclImage $Change.Before
+    $after = Get-WelaExplicitSaclImage $Change.After
+    if ($Journal.Latest.ContainsKey($key) -and $Journal.Latest[$key] -cne $before) {
+        throw "An audit entry changed during configuration on $key."
+    }
+    Write-WelaSaclRecord $Journal @{
+        Group = 'Sacl'; Key = $key; Before = $Change.Before; After = $after
+        ProfilePath = $Target.ProfilePath
+    }
+    $index = $Journal.Count - 1
+    try {
+        if ($Target.NativeType -eq 1 -and (Test-WelaLocalSaclPath $Target.NativeName) -ne [bool]($Target.Flags -band 3)) {
+            throw "The target type changed on $key."
+        }
+        $current = ConvertTo-WelaIisSaclImage (Read-WelaIisRawSacl $Target)
+        if ($current -cne $Change.Before) { throw "The SACL changed during configuration on $key. Review it and retry." }
+    } catch {
+        $Journal.Skipped.Add($index)
+        throw
+    }
+    try { Set-WelaIisSaclImage $Target $Change.After }
+    catch {
+        # Exclude confirmed denials. For an ambiguous failure keep the
+        # record so a partially applied change can still be recovered.
+        $cause = $_.Exception.GetBaseException()
+        if (($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -eq 5) -or
+            $cause -is [UnauthorizedAccessException]) {
+            $Journal.Skipped.Add($index)
+            # Only a confirmed registry write denial is skippable. Read,
+            # backup, file, and verification failures still propagate.
+            if ($Target.NativeType -eq 4) { return 'Protected' }
+        }
+        throw
+    }
+    $Journal.Latest[$key] = $after
+    $actual = ConvertTo-WelaIisSaclImage (Read-WelaIisRawSacl $Target)
+    if ((Get-WelaExplicitSaclImage $actual) -cne $after) { throw "Audit entry did not read back on $key." }
+}
+
+function Set-WelaSaclPolicyMask {
+    param([string]$Name, [int]$Mask)
+    if (-not $script:WelaSaclWriteGuids.Contains($Name) -or $Mask -notin 0,1,2,3) { throw 'Invalid audit policy setting.' }
+    $guid = $script:WelaSaclWriteGuids[$Name]
+    $success = if ($Mask -band 1) { '/success:enable' } else { '/success:disable' }
+    $failure = if ($Mask -band 2) { '/failure:enable' } else { '/failure:disable' }
+    $output = & (Join-Path $env:SystemRoot 'System32\auditpol.exe') /set "/subcategory:{$guid}" $success $failure 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "auditpol failed ($LASTEXITCODE): $(@($output) -join ' ')" }
+    if ((Get-WelaIisAuditPolicyMask $guid) -ne $Mask) { throw "Policy verification failed for $Name." }
+}
+
+function Enable-WelaSaclPolicies {
+    param($Journal)
+    Write-Host 'Enabling Object Access subcategories (File System, Registry, Handle Manipulation)...'
+    foreach ($name in $script:WelaSaclWriteGuids.Keys) {
+        $guid = $script:WelaSaclWriteGuids[$name]
+        $mask = Get-WelaIisAuditPolicyMask $guid
+        if ($mask -eq 3) { Write-Host "[SKIPPED] subcategory already enabled: $name"; continue }
+        if ($mask -notin 0,1,2) { throw "Unknown audit policy for $name." }
+        Write-WelaSaclRecord $Journal @{ Group = 'AuditPolicy'; Key = $name; Before = $mask; After = 3 }
+        if ((Get-WelaIisAuditPolicyMask $guid) -ne $mask) {
+            $Journal.Skipped.Add($Journal.Count - 1)
+            throw "Audit policy changed for $name. Review it and retry."
+        }
+        Set-WelaSaclPolicyMask $name 3
+        Write-Host "[OK] subcategory: $name" -ForegroundColor Green
+    }
+}
+
+function Get-WelaSaclRestorePlan {
+    param($Records, [string[]]$Control)
+    # Multiple writes (for example service installation and migration) are
+    # collapsed to the first original and last expected explicit ACL.
+    $items = [ordered]@{}
+    foreach ($row in $Records) {
+        if ($row.Group -notin $Control) { continue }
+        if ($row.Group -eq 'AuditPolicy') {
+            if (-not $script:WelaSaclWriteGuids.Contains($row.Key) -or $row.Before -notin 0,1,2 -or $row.After -ne 3) {
+                throw 'Invalid SACL audit policy backup entry.'
+            }
+            $prior = $row.Before
+        } else {
+            $prior = Get-WelaExplicitSaclImage $row.Before
+        }
+        if ($items.Contains($row.Key)) {
+            $item = $items[$row.Key]
+            if ($item.Group -ne $row.Group -or $item.After -cne $prior) { throw "Inconsistent SACL backup for $($row.Key)." }
+            $item.After = $row.After
+            continue
+        }
+        $items[$row.Key] = [pscustomobject]@{
+            Key = $row.Key; Group = $row.Group; Before = $prior; Original = $row.Before; After = $row.After
+            ProfilePath = $row.ProfilePath; Scope = $row.Group; UserProfile = $null; Target = $null; Pending = $false
+            SkipReason = ''
+        }
+    }
+    if (-not $items.Count) { throw 'This backup contains no restorable settings for the selected controls. Provisioned keys are retained.' }
+    $objects = @($items.Values | Where-Object Group -eq 'Sacl')
+    if ($objects.Count) {
+        # Resolve the actual privileged targets from the local catalog, never
+        # trust a stored path, native type or a temporary hive name as a target.
+        $config = Read-WelaSaclCatalog
+        $defs = @(Get-WelaSaclDefinitions $config -IncludeNoisy)
+        if (-not $defs.Count) { throw 'No SACL targets were configured. Check the installed catalog or run update-rules.' }
+        $profiles = @()
+        if (@($objects | Where-Object ProfilePath).Count) { $profiles = @(Get-WelaUserProfiles) }
+        foreach ($prof in (@($null) + $profiles)) {
+            foreach ($target in (Get-WelaSaclObjects $defs $prof $prof.Sid)) {
+                # Failed enumeration returns an unexpanded template. Do not
+                # mistake all of its previously recorded children for removals.
+                if ($target.Status -eq 'Unknown' -and $target.NativeName.Contains('\*\')) {
+                    $pattern = '^' + [regex]::Escape($target.NativeName).Replace('\*', '[^\\]+') + '$'
+                    if ($objects.Key -match $pattern) { throw "Cannot enumerate $($target.Display). $($target.Detail)" }
+                }
+                $item = $items[$target.NativeName]
+                if (-not $item -or $item.Group -ne 'Sacl') { continue }
+                if ($target.ProfilePath -ne $item.ProfilePath -or ($target.Status -and $target.Status -ne 'Absent')) {
+                    throw "Cannot verify audit target $($item.Key). Check the profile path and permissions. $($target.Detail)"
+                }
+                if ($target.Status -eq 'Absent') { $item.SkipReason = 'target no longer present' }
+                $item.Target = $target
+                if ($prof -and $target.Kind -eq 'Registry') {
+                    $item.UserProfile = $prof
+                    $item.Scope = $prof.Sid
+                }
+            }
+        }
+        foreach ($item in $objects) {
+            if (-not $item.Target) {
+                $item.SkipReason = 'not listed in the current catalog, service list or user profiles. Review the original catalog if this target still exists'
+            }
+        }
+    }
+    # Restore objects before switching off any prerequisite audit policy.
+    @($items.Values | Where-Object Group -eq 'Sacl') + @($items.Values | Where-Object Group -eq 'AuditPolicy')
+}
+
+function Get-WelaSaclRestoreState {
+    param($Item, $Target)
+    if ($Item.Group -eq 'AuditPolicy') {
+        $current = Get-WelaIisAuditPolicyMask $script:WelaSaclWriteGuids[$Item.Key]
+    } else {
+        if ($Target.NativeType -eq 1 -and (Test-WelaLocalSaclPath $Target.NativeName) -ne [bool]($Target.Flags -band 3)) {
+            throw "The target type changed on $($Item.Key)."
+        }
+        $acl = Read-WelaIisRawSacl $Target
+        $current = Get-WelaExplicitSaclImage (ConvertTo-WelaIisSaclImage $acl)
+    }
+    if ($Item.Before -ceq $current) { return }
+    if ($null -eq $current -or $Item.After -cne $current) {
+        throw "Cannot verify $($Item.Key) against the post-change state. Review later changes before restoring. Use -Control to restore unaffected groups separately."
+    }
+    [pscustomobject]@{ CurrentAcl = $acl }
+}
+
+function Invoke-WelaSaclRestorePass {
+    param($Items, [ValidateSet('Inspect','Recheck','Restore','Verify')]$Mode)
+    # Only configure-sacl may load offline profiles. Hold one hive at a time
+    # and release it even on a verification failure.
+    $groups = @($Items | Where-Object { -not $_.SkipReason } | Group-Object Scope)
+    foreach ($group in @($groups | Where-Object Name -ne 'AuditPolicy') + @($groups | Where-Object Name -eq 'AuditPolicy')) {
+        $prof = $group.Group[0].UserProfile
+        $root = $null
+        if ($prof) {
+            try { $root = Open-WelaSaclProfile $prof }
+            catch {
+                if ($Mode -ne 'Inspect' -or (Get-WelaSaclErrorState $_.Exception) -ne 'Absent') { throw }
+                foreach ($item in $group.Group) { $item.SkipReason = 'profile hive no longer present' }
+                continue
+            }
+        }
+        $passFailed = $true
+        try {
+            foreach ($item in $group.Group) {
+                $target = $item.Target
+                if ($root) {
+                    $target = $target.PSObject.Copy()
+                    $target.NativeName = $item.Key -replace '^USERS\\[^\\]+\\', "USERS\$root\"
+                }
+                try { $state = Get-WelaSaclRestoreState $item $target }
+                catch {
+                    # A missing file or registry key has no SACL to restore.
+                    # A disappearance after inspection is still a change of plan.
+                    if ($Mode -ne 'Inspect' -or $item.Group -ne 'Sacl' -or
+                        (Get-WelaSaclErrorState $_.Exception) -ne 'Absent') { throw }
+                    $item.SkipReason = 'target no longer present'
+                    continue
+                }
+                if ($Mode -eq 'Inspect') { $item.Pending = [bool]$state; continue }
+                if ($Mode -eq 'Verify') {
+                    if ($state) { throw "Final verification failed for $($item.Key)." }
+                    continue
+                }
+                if ([bool]$state -ne $item.Pending) { throw "The restore plan changed for $($item.Key). Review it again." }
+                if ($Mode -eq 'Recheck' -or -not $state) { continue }
+                if ($item.Group -eq 'AuditPolicy') { Set-WelaSaclPolicyMask $item.Key $item.Before }
+                else { Set-WelaIisSaclImage $target (Merge-WelaSaclImage $item.Original $state.CurrentAcl) }
+                if (Get-WelaSaclRestoreState $item $target) { throw "Restore verification failed for $($item.Key)." }
+                Write-Host "[OK] Restored $($item.Key)" -ForegroundColor Green
+            }
+            $passFailed = $false
+        } finally {
+            try { Close-WelaSaclProfile $root }
+            catch {
+                if (-not $passFailed) { throw }
+                Write-Host "[ERROR] Profile $($prof.Sid): $_" -ForegroundColor Red
+            }
+        }
+    }
+}
+
+function Restore-WelaSaclBackup {
+    param([string]$Id, [string[]]$Control = @('AuditPolicy','Sacl'), [switch]$Auto)
+    $ErrorActionPreference = 'Stop'
+    $writing = $false
+    try {
+        $saved = Read-WelaSaclBackup $Id
+        if (-not $saved.Complete) {
+            Write-Host '[WARN] The run was interrupted. Review the recorded changes carefully.' -ForegroundColor Yellow
+            if ($Auto) { throw 'An interrupted run requires interactive review.' }
+        }
+        $priv = Enable-WelaPrivilege
+        if (-not $priv['SeSecurityPrivilege']) { throw 'SeSecurityPrivilege is required to restore auditing.' }
+        $items = @(Get-WelaSaclRestorePlan $saved.Items $Control)
+        Invoke-WelaSaclRestorePass $items Inspect
+        $skipped = @($items | Where-Object SkipReason)
+        foreach ($item in $skipped) {
+            Write-Host "[SKIPPED] $($item.Key) : $($item.SkipReason)." -ForegroundColor DarkYellow
+        }
+        if ($skipped.Count) {
+            Write-Host "[WARN] Skipped $($skipped.Count) target(s). The backup is retained." -ForegroundColor Yellow
+            $items = @($items | Where-Object { -not $_.SkipReason })
+        }
+        if (-not $items.Count) { Write-Host 'No selected targets remain. Nothing to restore.'; return }
+        $pending = @($items | Where-Object Pending)
+        if (-not $pending.Count) { Write-Host "All checked settings already match $Id. Nothing to restore."; return }
+        Write-Host "Restore from $Id on this computer:"
+        foreach ($item in $pending) { Write-Host "  - $($item.Group) / $($item.Key)" }
+        Write-Host '[WARN] Restoring previous settings may reduce audit coverage. Provisioned keys and their data are retained.' -ForegroundColor Yellow
+        if (-not $Auto) {
+            if ((Read-Host 'Restore these settings? (y/N)') -ne 'y') { Write-Host 'Restore cancelled. Nothing was changed.'; return }
+            Invoke-WelaSaclRestorePass $items Recheck
+        }
+        $writing = $true
+        Invoke-WelaSaclRestorePass $items Restore
+        Invoke-WelaSaclRestorePass $items Verify
+        if ($skipped.Count) { Write-Host '[OK] Verified the remaining settings against the backup.' -ForegroundColor Green }
+        else { Write-Host '[OK] Verified the selected settings against the backup.' -ForegroundColor Green }
+    } catch {
+        $status = if ($writing) { 'Some settings may already have been restored. The backup is retained.' } else { 'Nothing was changed.' }
+        throw "Restore failed. $_ $status"
+    }
+}
+
 function Write-WelaIisBackupFile {
     # Separate, immutable files. A partial run must never overwrite its pre-change state.
     param([string]$Id, [ValidateSet('before','after')]$Stage, $Data)
     $ErrorActionPreference = 'Stop'
     if ($Id -cnotmatch $script:WelaIisBackupPattern) { throw 'Invalid IIS backup ID.' }
-    $path = Join-Path (Get-WelaIisBackupDirectory -Create) "$Id.$Stage"
+    $path = Join-Path (Get-WelaBackupDirectory -Create) "$Id.$Stage"
     $json = ConvertTo-Json -InputObject $Data -Depth 8 -Compress
     $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.iis-auditing.v1.$Id.$Stage")
     Add-Type -AssemblyName System.Security
@@ -3516,7 +3881,7 @@ function Read-WelaIisBackupFile {
     param([string]$Id, [ValidateSet('before','after')]$Stage, [switch]$VerifyPending)
     $ErrorActionPreference = 'Stop'
     if ($Id -cnotmatch $script:WelaIisBackupPattern) { throw 'Invalid IIS backup ID.' }
-    $path = Join-Path (Get-WelaIisBackupDirectory) "$Id.$Stage"
+    $path = Join-Path (Get-WelaBackupDirectory) "$Id.$Stage"
     if ($VerifyPending) { $path += '.pending' }
     if ($Stage -eq 'after' -and -not (Test-Path -LiteralPath $path)) { return }
     if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing a redirected backup at $path." }
@@ -3575,7 +3940,7 @@ function New-WelaIisBackup {
         $current = Get-WelaIisAuditPolicyState
         if ($current.Error -or $current.Precedence.State -ne $policy.Precedence.State -or
             $current.FileSystem -ne $policy.FileSystem -or $current.Registry -ne $policy.Registry) {
-            throw 'Audit policy changed during confirmation or could not be read. Run Audit again.'
+            throw 'Audit policy changed during confirmation or could not be read. Run audit-iis again.'
         }
         if ($policy.Precedence.State -ne 'Enabled') {
             $items += [pscustomobject]@{ Group = 'AuditPolicy'; Key = 'Precedence'; Before = $policy.Precedence.State; After = 'Enabled' }
@@ -3595,7 +3960,7 @@ function New-WelaIisBackup {
             $active = @(Get-WelaIisProfileAutoGenKeys | Where-Object Loaded -eq $true | ForEach-Object Sid)
             foreach ($target in $profileChanges) {
                 if ($active -cnotcontains ($target.NativeName -split '\\')[1]) {
-                    throw "Cannot confirm the planned IIS profile target $($target.Display). Run Audit again."
+                    throw "Cannot confirm the planned IIS profile target $($target.Display). Run audit-iis again."
                 }
             }
         }
@@ -3619,7 +3984,7 @@ function New-WelaIisBackup {
     if ($items.Count) {
         Write-WelaIisBackupFile $id before $backup
         Write-Host "[OK] Verified backup: $id" -ForegroundColor Green
-        Write-Host "Restore with: .\WELA.ps1 iis-auditing -IisAuditAction Restore -IisAuditBackup $id"
+        Write-Host "Restore with: .\WELA.ps1 configure-iis -Action Restore -Backup $id"
     }
     return $backup
 }
@@ -3630,7 +3995,7 @@ function Start-WelaIisChange {
     param($Backup, [string]$Key, $Current)
     $item = @($Backup.Items | Where-Object Key -CEQ $Key)
     if ($item.Count -ne 1 -or $item[0].Before -cne $Current) {
-        throw "$Key changed since backup or has no verified backup. Run Audit again."
+        throw "$Key changed since backup or has no verified backup. Run audit-iis again."
     }
     $Backup.Started += $Key
 }
@@ -3665,7 +4030,7 @@ function Test-WelaIisRestoreRequired {
     if ($null -eq $current) { throw "Cannot read $($Item.Key)." }
     if ($Item.Before -ceq $current) { return $false }
     if ($null -eq $Item.After -or $Item.After -cne $current) {
-        throw "Cannot verify $($Item.Key) against the post-change state. Review later changes before restoring. Use -IisAuditControl to restore unaffected groups separately."
+        throw "Cannot verify $($Item.Key) against the post-change state. Review later changes before restoring. Use -Control to restore unaffected groups separately."
     }
     return $true
 }
@@ -3702,7 +4067,7 @@ function Restore-WelaIisBackup {
             if ($item.Group -eq 'Sacl') {
                 $match = @($targets | Where-Object NativeName -CEQ $item.Key)
                 if ($item.Key -like 'USERS\*' -and ($match.Count -ne 1 -or $match[0].Loaded -eq $false)) {
-                    throw "The user profile that holds $($item.Key) is not loaded or the backup target is invalid. Request a page from its application pool so that IIS loads the profile, then run Restore again. To restore the other groups first, use -IisAuditControl."
+                    throw "The user profile that holds $($item.Key) is not loaded or the backup target is invalid. Request a page from its application pool so that IIS loads the profile, then run Restore again. To restore the other groups first, use -Control."
                 }
                 if ($match.Count -ne 1) { throw "Missing or ambiguous audit target: $($item.Key)" }
                 $item | Add-Member -NotePropertyName Target -NotePropertyValue $match[0]
@@ -3965,7 +4330,7 @@ function Invoke-WelaIisAuditing {
     if ($hasChanges -and -not $errors) {
         foreach ($group in $Control) {
             if (-not (Test-WelaIisControlComplete $after $group)) {
-                Add-WelaIisResult $results $group 'Failed' 'Final verification found unresolved settings. Run Audit again to review the current state.'
+                Add-WelaIisResult $results $group 'Failed' 'Final verification found unresolved settings. Run audit-iis again to review the current state.'
                 $errors++
             }
         }
@@ -3977,25 +4342,31 @@ function Invoke-WelaIisAuditing {
 }
 
 $usage = @"
-Usage:
-  ./WELA.ps1 audit-settings -Baseline YamatoSecurity     # Audit current setting and show in stdout, save to csv
-  ./WELA.ps1 audit-settings -Baseline ASD -OutType gui   # Audit current setting and show in gui, save to csv
-  ./WELA.ps1 audit-filesize -Baseline YamatoSecurity     # Audit current file size and show in stdout, save to csv
-  ./WELA.ps1 configure -Baseline YamatoSecurity          # Configure audit settings based on the specified baseline
-  ./WELA.ps1 configure -Baseline YamatoSecurity -Auto    # Configure audit settings automatically without prompts
-  ./WELA.ps1 sacl-auditing                               # Inspect success policy and file and registry audit entries without changing them
-  ./WELA.ps1 sacl-auditing -OutType csv                  # Save object and per-rule coverage reports
-  ./WELA.ps1 configure-sacl                              # Add targeted file and registry SACLs
-  ./WELA.ps1 configure-sacl -IncludeNoisy                # Also audit high-volume service, task and profile targets
-  ./WELA.ps1 configure-sacl -MigrateServiceAuditing      # Replace matching legacy entries after verifying narrower service auditing
-  ./WELA.ps1 configure-sacl -Auto                        # ...automatically without prompts
-  ./WELA.ps1 iis-auditing                                # Check the logging that the NemesIIS/IIS2Bleed detections need on an IIS server
-  ./WELA.ps1 iis-auditing -IisAuditAction Configure      # ...and configure it (File System/Registry auditing, targeted SACLs, IIS W3C log fields)
-  ./WELA.ps1 iis-auditing -IisAuditAction ListBackups    # List local rollback IDs
-  ./WELA.ps1 iis-auditing -IisAuditAction Restore -IisAuditBackup <ID>  # Restore a previous configuration
-  ./WELA.ps1 update-rules        # Update rule config files from https://github.com/Yamato-Security/WELA
-  ./WELA.ps1 version     # Show the WELA version
-  ./WELA.ps1 help        # Show this help
+Read-only checks:
+  ./WELA.ps1 audit-filesize                            # Check Windows event log sizes
+  ./WELA.ps1 audit-iis                                 # Check Windows auditing and IIS W3C request logging
+  ./WELA.ps1 audit-sacl [-OutType csv]                 # Check file and registry audit entries and coverage
+  ./WELA.ps1 audit-settings -Baseline YamatoSecurity    # Compare current settings with a baseline
+
+Configuration:
+  ./WELA.ps1 configure -Baseline YamatoSecurity         # Apply the Windows logging baseline
+  ./WELA.ps1 configure-iis                              # Configure IIS logging and its Windows audit requirements
+  ./WELA.ps1 configure-sacl                             # Configure targeted file and registry auditing
+  ./WELA.ps1 configure-sacl -IncludeNoisy               # Include optional high-volume targets
+  ./WELA.ps1 configure-sacl -MigrateServiceAuditing     # Replace verified legacy service audit entries
+
+Local rollback:
+  ./WELA.ps1 configure-iis  -Action ListBackups
+  ./WELA.ps1 configure-iis  -Action Restore -Backup <ID>
+  ./WELA.ps1 configure-sacl -Action ListBackups
+  ./WELA.ps1 configure-sacl -Action Restore -Backup <ID>
+
+Other commands:
+  ./WELA.ps1 update-rules                               # Update local rule configuration files
+  ./WELA.ps1 version                                    # Show the WELA version
+  ./WELA.ps1 help                                       # Show this help
+
+Use <command> -Help for options. Review changes before using -Auto to skip confirmation.
 "@
 
 
@@ -4005,9 +4376,19 @@ Write-Host ""
 Write-Host "WELA v$WELAVersion - $WELAReleaseName"
 Write-Host ""
 
-if ($MigrateServiceAuditing -and $Cmd -ne 'configure-sacl') {
-    Write-Host '[ERROR] -MigrateServiceAuditing applies only to configure-sacl.' -ForegroundColor Red
-    exit 1
+# A simple PowerShell script also binds positional parameters and collects unknown
+# options in $args. Do not silently treat a typo or misplaced switch as consent.
+if ($Cmd -notin 'configure-iis','configure-sacl') {
+    foreach ($option in 'Action','Backup','Control','IncludeNoisy','MigrateServiceAuditing') {
+        if ($PSBoundParameters.ContainsKey($option)) {
+            Write-Host "[ERROR] -$option is a configuration option. Use configure-iis or configure-sacl -Help." -ForegroundColor Red
+            exit 1
+        }
+    }
+    if ($Cmd -like 'audit-*' -and $PSBoundParameters.ContainsKey('Auto')) {
+        Write-Host "[ERROR] $Cmd is read-only. -Auto is a configuration option." -ForegroundColor Red
+        exit 1
+    }
 }
 
 switch ($Cmd.ToLower()) {
@@ -4068,159 +4449,138 @@ switch ($Cmd.ToLower()) {
         ConfigureAuditSettings -Auto:$Auto -Debug:$Debug
     }
 
-    "sacl-auditing" {
+    { $_ -in 'audit-iis','audit-sacl','configure-iis','configure-sacl' } {
+        $isIis = $Cmd -in 'audit-iis','configure-iis'
+        $readOnly = $Cmd -in 'audit-iis','audit-sacl'
+        $validControls = @('AuditPolicy','Sacl')
+        if ($isIis) { $validControls += 'W3cLogging' }
         if ($Help) {
-            Write-Host "Usage: ./WELA.ps1 sacl-auditing [-OutType std|csv]"
-            Write-Host "Read-only. Check all default, optional and IIS targets without mounting user hives."
-            Write-Host "CSV writes WELA-Sacl-Targets.csv and WELA-Sacl-Rules.csv in the WELA directory."
+            if ($readOnly) {
+                if ($isIis) {
+                    Write-Host 'Usage: ./WELA.ps1 audit-iis'
+                    Write-Host 'Read-only. Check audit policy, ASP.NET audit entries and IIS W3C logging per site and application.'
+                    Write-Host 'Central W3C logging also requires s-sitename (SiteName). Hosts without W3SVC are skipped.'
+                    Write-Host 'Unknown, unreadable or blocked settings exit 1. Ordinary missing settings exit 0.'
+                } else {
+                    Write-Host 'Usage: ./WELA.ps1 audit-sacl [-OutType std|csv]'
+                    Write-Host 'Read-only. Check default, optional and IIS targets without mounting user hives.'
+                    Write-Host 'CSV writes WELA-Sacl-Targets.csv and WELA-Sacl-Rules.csv in the WELA directory.'
+                }
+                return
+            }
+            Write-Host "Usage: ./WELA.ps1 $Cmd [-Action Configure] [-Control <groups>] [-Auto]"
+            Write-Host "       ./WELA.ps1 $Cmd -Action ListBackups"
+            Write-Host "       ./WELA.ps1 $Cmd -Action Restore -Backup <ID> [-Control <groups>] [-Auto]"
+            Write-Host ''
+            Write-Host 'Configure is the default. WELA backs up changes on this computer. Use the exact ID from ListBackups.'
+            Write-Host "  -Control  Select groups for Configure or Restore (default: $($validControls -join ','))."
+            Write-Host '  -Auto     Skip confirmation for Configure or Restore. Interactive Restore defaults to No.'
+            if ($isIis) {
+                Write-Host 'Run audit-iis first. Configure enables File System and Registry success auditing, targeted SACLs'
+                Write-Host 'and IIS W3C request logging. It never installs features or changes the central logging mode.'
+                Write-Host 'Hosts without W3SVC are skipped. Check log capacity and query-string privacy.'
+                Write-Host 'Restoring W3cLogging stops IIS and reverts server-wide settings. Use -Control AuditPolicy,Sacl for Windows only.'
+            } else {
+                Write-Host '  -IncludeNoisy            Also add high-volume service, TaskCache and profile entries.'
+                Write-Host '  -MigrateServiceAuditing  Retire the two legacy entries after verifying narrower service auditing.'
+                Write-Host 'Run audit-sacl first. Configure enables File System, Registry and Handle Manipulation success and'
+                Write-Host 'failure auditing. Targets come from config/audit_sacl_targets.json. Local profiles (including'
+                Write-Host 'Default) may be mounted temporarily. Missing files and existing-only keys are skipped.'
+                Write-Host 'Restore changes only audit entries and policy. Provisioned registry keys and their data are kept.'
+                Write-Host 'Restore reports missing or retired targets and skips them. Conflicting changes block restoration.'
+                Write-Host 'Review the origin of legacy entries before migration. Identical administrator entries cannot be distinguished.'
+            }
             return
         }
-        if ($args.Count -or $Auto -or $IncludeNoisy -or $Debug -or $OutType -notin 'std','csv') {
-            Write-Host '[ERROR] Use sacl-auditing [-OutType std|csv].' -ForegroundColor Red
+        if ($args.Count -or $PSBoundParameters.ContainsKey('Baseline') -or $PSBoundParameters.ContainsKey('Debug') -or
+            ($Cmd -ne 'audit-sacl' -and $PSBoundParameters.ContainsKey('OutType')) -or
+            ($Cmd -eq 'audit-sacl' -and $OutType -notin 'std','csv')) {
+            Write-Host "[ERROR] Unexpected arguments for $Cmd. Use $Cmd -Help." -ForegroundColor Red
             exit 1
         }
-        if (-not (TestWindows) -or -not (TestAdministrator)) {
-            Write-Host '[ERROR] Run sacl-auditing in an elevated Windows PowerShell session.' -ForegroundColor Red
-            exit 1
+        if (-not $readOnly) {
+            $saclOptions = $PSBoundParameters.ContainsKey('IncludeNoisy') -or $PSBoundParameters.ContainsKey('MigrateServiceAuditing')
+            if ($Action -notin 'Configure','ListBackups','Restore') {
+                Write-Host "[ERROR] Invalid -Action '$Action'. Use Configure, ListBackups or Restore." -ForegroundColor Red
+                exit 1
+            }
+            $pattern = if ($isIis) { $WelaIisBackupPattern } else { $WelaSaclBackupPattern }
+            if ($Action -eq 'Restore' -and $Backup -cnotmatch $pattern) {
+                Write-Host "[ERROR] Restore requires -Backup with the exact ID from $Cmd -Action ListBackups." -ForegroundColor Red
+                exit 1
+            }
+            if ($Action -ne 'Restore' -and $PSBoundParameters.ContainsKey('Backup')) {
+                Write-Host '[ERROR] -Backup is only used with Restore.' -ForegroundColor Red
+                exit 1
+            }
+            if ($Action -eq 'ListBackups' -and ($PSBoundParameters.ContainsKey('Control') -or $PSBoundParameters.ContainsKey('Auto'))) {
+                Write-Host '[ERROR] -Control and -Auto are only used with Configure or Restore.' -ForegroundColor Red
+                exit 1
+            }
+            # powershell -File passes "AuditPolicy,Sacl" as one string.
+            $selected = $validControls
+            if ($PSBoundParameters.ContainsKey('Control')) {
+                $groups = @(foreach ($value in $Control) { foreach ($part in ("$value" -split ',')) { $part.Trim() } })
+                if (-not $groups.Count -or $groups -contains '') {
+                    Write-Host '[ERROR] Invalid -Control. Specify one or more non-empty control names.' -ForegroundColor Red
+                    exit 1
+                }
+                $unknown = @($groups | Where-Object { $validControls -notcontains $_ })
+                if ($unknown.Count) {
+                    Write-Host "[ERROR] Invalid -Control '$($unknown -join ', ')'. Use $($validControls -join ', ')." -ForegroundColor Red
+                    exit 1
+                }
+                $selected = @($validControls | Where-Object { $groups -contains $_ })
+            }
+            if ($saclOptions -and ($isIis -or $Action -ne 'Configure' -or $selected -notcontains 'Sacl')) {
+                Write-Host '[ERROR] -IncludeNoisy and -MigrateServiceAuditing apply only when configuring SACLs with configure-sacl.' -ForegroundColor Red
+                exit 1
+            }
         }
-        exit (Invoke-WelaSaclAuditing $OutType)
-    }
+        try {
+            if (-not (TestWindows)) { throw "'$Cmd' can only run on Windows." }
+            if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+                throw "Run '$Cmd' in 64-bit PowerShell to avoid redirected registry and System32 paths."
+            }
+            if (-not (TestAdministrator)) { throw "'$Cmd' requires Administrator privileges." }
 
-    "configure-sacl" {
-        if ($Help){
-            Write-Host "Add TARGETED object-access audit SACLs so File System (4663) / Registry (4657) /"
-            Write-Host "Handle Manipulation (4656) auditing fires only on the specific autostart/persistence"
-            Write-Host "registry keys and sensitive files the Hayabusa/Sigma rules watch - never globally."
-            Write-Host ""
-            Write-Host "Usage: ./WELA.ps1 configure-sacl [-Auto] [-IncludeNoisy] [-MigrateServiceAuditing]"
-            Write-Host ""
-            Write-Host "Options:"
-            Write-Host "  -Auto                    Apply without the confirmation prompt"
-            Write-Host "  -IncludeNoisy            Add high-volume service, TaskCache, browser and other profile audit entries"
-            Write-Host "                           Omitting this switch later does not remove any existing entries."
-            Write-Host "  -MigrateServiceAuditing  Replace the two legacy audit entries after verifying narrower coverage"
-            Write-Host ""
-            Write-Host "Targets are defined in config/audit_sacl_targets.json (edit to customize; 'update-rules' refreshes it)."
-            Write-Host "Per-user HKCU keys and profile AppData ARE covered: applied across every user profile and the"
-            Write-Host "Default profile (so future users inherit). Absent registry ASEP keys are provisioned; keys in the"
-            Write-Host "*_existing sections are only audited where they exist, because creating them would change Windows"
-            Write-Host "behavior. Absent files are skipped. Not covered: folder-redirected AppData on network shares,"
-            Write-Host "mandatory profiles, and per-user classes (UsrClass.dat, so per-user COM and shell-open hijacks)."
-            Write-Host "By default, existing audit entries are preserved. After checking their origin, use"
-            Write-Host "-MigrateServiceAuditing to retire matching Services and WinSock2 entries after verifying"
-            Write-Host "the replacement entries. Identical administrator-created entries cannot be distinguished."
-            Write-Host ""
-            return
-        }
-        if ($args.Count -or $Debug -or $PSBoundParameters.ContainsKey('OutType')) {
-            Write-Host '[ERROR] Use configure-sacl [-Auto] [-IncludeNoisy] [-MigrateServiceAuditing]. Use sacl-auditing to only inspect targets.' -ForegroundColor Red
-            exit 1
-        }
-        try { Set-AuditSacl -Auto:$Auto -IncludeNoisy:$IncludeNoisy -MigrateServiceAuditing:$MigrateServiceAuditing }
-        catch {
+            # Neither check accepts an action from the caller or opens a backup.
+            if ($Cmd -eq 'audit-sacl') { exit (Invoke-WelaSaclAuditing $OutType) }
+            if ($Cmd -eq 'audit-iis') {
+                if ((Invoke-WelaIisAuditing -Action Audit).Errors) { exit 1 }
+                return
+            }
+            if ($Action -eq 'ListBackups') {
+                $directory = Get-WelaBackupDirectory -Sacl:(-not $isIis) -AllowMissing
+                $filter = if ($isIis) { '*.before' } else { '*.backup' }
+                $ids = @(if ($directory) {
+                    Get-ChildItem -LiteralPath $directory -File -Filter $filter -ErrorAction Stop |
+                        Where-Object { $_.BaseName -cmatch $pattern } | Sort-Object Name -Descending
+                })
+                if (-not $ids.Count) { Write-Host "No local backups for $Cmd yet."; return }
+                Write-Host "Backup IDs in $directory (UTC, newest first):"
+                foreach ($file in $ids) { Write-Host "  $($file.BaseName)" }
+                return
+            }
+            if ($Action -eq 'Restore') {
+                if ($isIis) {
+                    if (-not (Restore-WelaIisBackup -Id $Backup -Control $selected -Auto:$Auto)) { exit 1 }
+                } else { Restore-WelaSaclBackup -Id $Backup -Control $selected -Auto:$Auto }
+                return
+            }
+            if ($isIis) {
+                if ((Invoke-WelaIisAuditing -Action Configure -Control $selected -Auto:$Auto).Errors) { exit 1 }
+            } else {
+                Set-AuditSacl -Control $selected -Auto:$Auto -IncludeNoisy:$IncludeNoisy -MigrateServiceAuditing:$MigrateServiceAuditing
+            }
+        } catch {
             Write-Host "[ERROR] $_" -ForegroundColor Red
             exit 1
         }
     }
-
-    "iis-auditing" {
-        if ($Help) {
-            Write-Host "Check or configure the logging that the NemesIIS (CVE-2026-142748) and IIS2Bleed"
-            Write-Host "(CVE-2026-145705) detections need on an IIS server:"
-            Write-Host "  - Hayabusa Security 4663 rules: File System and Registry success auditing, plus audit"
-            Write-Host "    entries (SACLs) on the ASP.NET AutoGenKeys keys and the WinSxS aspnet_webadmin default.aspx files."
-            Write-Host "    An application pool that loads its user profile keeps its keys in that profile, so the entry"
-            Write-Host "    also goes on Software\Microsoft\ASP.NET in the loaded pool account profile if keys are present."
-            Write-Host "  - Kumade sigma-scan rules for NemesIIS, IIS2Bleed and the IIS access bypass (CVE-2026-105519):"
-            Write-Host "    IIS W3C log fields (date, time, c-ip, cs-method, cs-uri-stem, cs-uri-query, cs-username,"
-            Write-Host "    cs(User-Agent), sc-status, sc-substatus, sc-win32-status, time-taken) and logging of every request."
-            Write-Host "    Central W3C logging also requires s-sitename (SiteName) to distinguish requests to different sites."
-            Write-Host ""
-            Write-Host "Usage: ./WELA.ps1 iis-auditing [-IisAuditAction Audit|Configure|ListBackups|Restore]"
-            Write-Host "      [-IisAuditBackup <ID>] [-IisAuditControl AuditPolicy,Sacl,W3cLogging] [-Auto]"
-            Write-Host ""
-            Write-Host "Options:"
-            Write-Host "  -IisAuditAction   Audit (default, read-only), Configure, ListBackups or Restore"
-            Write-Host "  -IisAuditBackup   Required with Restore. Use the exact local ID printed by Configure or ListBackups."
-            Write-Host "  -IisAuditControl  Limit Configure or Restore to the specified groups"
-            Write-Host "  -Auto             Skip confirmation for Configure or Restore"
-            Write-Host ""
-            Write-Host "Run elevated. Hosts without the IIS web service (W3SVC) are skipped. IIS requires appcmd.exe."
-            Write-Host "Configure only adds missing settings. It never creates target keys or files, never installs"
-            Write-Host "Windows features and never changes the central logging mode. WELA verifies a backup before changes."
-            Write-Host "Use Audit for per-application details. Configure groups application rechecks and names failures."
-            Write-Host "Check log capacity and query-string privacy. Restore defaults to No. Restoring W3cLogging stops IIS"
-            Write-Host "and reverts server-wide IIS configuration. Use -IisAuditControl AuditPolicy,Sacl for Windows only."
-            Write-Host "Audit exits 1 for unreadable, unknown or blocked settings. Ordinary missing settings exit 0."
-            Write-Host "Configure exits 1 if a selected group is blocked, fails or remains incomplete after changes."
-            Write-Host ""
-            return
-        }
-        $iisAction = @('Audit', 'Configure', 'ListBackups', 'Restore') | Where-Object { $_ -eq $IisAuditAction }
-        if (-not $iisAction) {
-            Write-Host "Invalid -IisAuditAction '$IisAuditAction'. Use Audit, Configure, ListBackups or Restore." -ForegroundColor Red
-            exit 1
-        }
-        # Simple PowerShell scripts accept unbound arguments, including misspelled options
-        # and -WhatIf. Never let those fall through to Configure's default of all controls.
-        if ($args.Count -or $PSBoundParameters.ContainsKey('OutType') -or $PSBoundParameters.ContainsKey('Baseline') -or $PSBoundParameters.ContainsKey('Debug')) {
-            Write-Host 'Unexpected arguments for iis-auditing. Use -Help for supported options or Audit for a read-only check.' -ForegroundColor Red
-            exit 1
-        }
-        # 'powershell -File' passes "AuditPolicy,Sacl" as one string, so split on commas.
-        $iisControls = @(foreach ($value in $IisAuditControl) { foreach ($part in ("$value" -split ',')) { $part.Trim() } })
-        if ($PSBoundParameters.ContainsKey('IisAuditControl') -and (-not $iisControls.Count -or $iisControls -contains '')) {
-            Write-Host 'Invalid -IisAuditControl. Specify one or more non-empty control names.' -ForegroundColor Red
-            exit 1
-        }
-        $validControls = @('AuditPolicy', 'Sacl', 'W3cLogging')
-        $unknownControls = @($iisControls | Where-Object { $validControls -notcontains $_ })
-        if ($unknownControls.Count) {
-            Write-Host "Invalid -IisAuditControl '$($unknownControls -join ', ')'. Use AuditPolicy, Sacl and/or W3cLogging." -ForegroundColor Red
-            exit 1
-        }
-        if ($iisAction -notin @('Configure','Restore') -and ($iisControls.Count -or $Auto)) {
-            Write-Host "-IisAuditControl and -Auto are only used with Configure or Restore." -ForegroundColor Red
-            exit 1
-        }
-        if ($iisAction -eq 'Restore' -and $IisAuditBackup -cnotmatch $WelaIisBackupPattern) {
-            Write-Host 'Restore requires -IisAuditBackup with the exact ID from ListBackups.' -ForegroundColor Red
-            exit 1
-        }
-        if ($iisAction -ne 'Restore' -and $PSBoundParameters.ContainsKey('IisAuditBackup')) {
-            Write-Host '-IisAuditBackup is only used with Restore.' -ForegroundColor Red
-            exit 1
-        }
-        if (-not (TestWindows)) {
-            Write-Host "[ERROR] 'iis-auditing' reads Windows settings and can only run on Windows." -ForegroundColor Red
-            exit 1
-        }
-        if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
-            Write-Host "[ERROR] Run 'iis-auditing' in 64-bit PowerShell; 32-bit PowerShell sees redirected registry and System32 paths." -ForegroundColor Red
-            exit 1
-        }
-        if (-not (TestAdministrator)) {
-            Write-Host "[ERROR] 'iis-auditing' requires Administrator privileges (audit policy and SACLs are only readable when elevated)." -ForegroundColor Red
-            exit 1
-        }
-        if ($iisAction -eq 'ListBackups') {
-            try {
-                $directory = Get-WelaIisBackupDirectory -AllowMissing
-                if (-not $directory) { Write-Host 'No local IIS auditing backups yet.'; return }
-                $ids = @(Get-ChildItem -LiteralPath $directory -File -Filter '*.before' -ErrorAction Stop |
-                    Where-Object { $_.BaseName -cmatch $WelaIisBackupPattern } | Sort-Object Name -Descending)
-                Write-Host "Backup IDs in $directory (UTC, newest first):"
-                foreach ($file in $ids) { Write-Host "  $($file.BaseName)" }
-            } catch { Write-Host "[ERROR] $_" -ForegroundColor Red; exit 1 }
-            return
-        }
-        if ($iisAction -eq 'Restore') {
-            if (-not (Restore-WelaIisBackup -Id $IisAuditBackup -Control $iisControls -Auto:$Auto)) { exit 1 }
-            return
-        }
-        $iisSelected = if ($PSBoundParameters.ContainsKey('IisAuditControl')) { @($validControls | Where-Object { $iisControls -contains $_ }) } else { $validControls }
-        $iisReport = Invoke-WelaIisAuditing -Action $iisAction -Control $iisSelected -Auto:$Auto
-        if ($iisReport.Errors) { exit 1 }
+    { $_ -in 'iis-auditing','sacl-auditing' } {
+        Write-Host '[ERROR] Use audit-iis or audit-sacl to inspect settings. Use configure-iis or configure-sacl to change them.' -ForegroundColor Red
+        exit 1
     }
 
     "update-rules" {

@@ -1,4 +1,4 @@
-# End-to-end iis-auditing test for a disposable GitHub-hosted Windows runner. It installs IIS with
+# End-to-end audit-iis and configure-iis test for a disposable GitHub-hosted Windows runner. It installs IIS with
 # ASP.NET 4.x, removes the prerequisites, runs the public Audit/Configure commands, collects the
 # Security 4663 events and W3C log line the rules read, and restores everything it changed.
 param([switch]$AllowDisposableAuditWrite)
@@ -9,7 +9,7 @@ $tokens = $null; $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($wela, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
 foreach ($assignment in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and $node.Left.VariablePath.UserPath -like 'WelaIis*' }, $false)) { . ([scriptblock]::Create($assignment.Extent.Text)) }
-foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($node.Name -like '*WelaIis*' -or $node.Name -eq 'Enable-WelaPrivilege') }, $false)) { . ([scriptblock]::Create($definition.Extent.Text)) }
+foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($node.Name -like '*WelaIis*' -or $node.Name -in 'Enable-WelaPrivilege','Get-WelaBackupDirectory') }, $false)) { . ([scriptblock]::Create($definition.Extent.Text)) }
 
 $engine = (Get-Process -Id $PID).Path; $count = 0; $failure = $null; $cleanupErrors = @()
 $root = Join-Path $env:RUNNER_TEMP ('wela-iis-auditing-' + [guid]::NewGuid().ToString('N')); $null = New-Item -ItemType Directory $root
@@ -36,7 +36,8 @@ public static class WelaIisFixturePipe {
 }
 '@
 function Public([string]$Label, [string[]]$Arguments) {
-    $all = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $wela, 'iis-auditing') + $Arguments
+    $command = if ($Arguments.Count) { 'configure-iis' } else { 'audit-iis' }
+    $all = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $wela, $command) + $Arguments
     foreach ($a in $all) { if ($a.Contains('"') -or $a.EndsWith('\') -or $a -match '[\x00-\x1f]') { throw 'Ambiguous fixture argument.' } }
     $info = [Diagnostics.ProcessStartInfo]::new(); $info.FileName = $engine; $info.Arguments = (@($all | ForEach-Object { '"' + $_ + '"' }) -join ' ')
     $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
@@ -165,7 +166,7 @@ try {
     Assert ($audit.ExitCode -eq 0 -and $audit.Output -match '\[MISSING\] File System success auditing' -and $audit.Output -match '\[MISSING\] Site defaults: UriQuery, HttpSubStatus, Win32Status, Method, UserName, UserAgent, TimeTaken') "Audit reports what is missing: $($audit.Output)"
     Assert ((Get-WelaIisAuditPolicyMask -Guid $fs) -eq 2 -and ((SiteDefaultFlags) -join ',') -ceq 'Date,Time,ClientIP,UriStem,HttpStatus' -and @(WelaBackups).Count -eq $originalBackups.Count) 'Audit changes nothing.'
 
-    $configure = Public 'configure' @('-IisAuditAction', 'Configure', '-Auto')
+    $configure = Public 'configure' @('-Auto')
     Assert ($configure.ExitCode -eq 0 -and $configure.Output -notmatch '\[ERROR\]') "Configure succeeds: $($configure.Output)"
     Assert ($configure.Output -match 'Additional verification:' -and $configure.Output -match 'Application overrides corrected: [1-9]' -and $configure.Output -match 'Failed: 0' -and $configure.Output -notmatch "Request logging for 'Default Web Site/'") 'The application override is summarized without repeating individual successes.'
     Assert (((Get-WelaIisAuditPolicyMask -Guid $fs) -band 1) -and ((Get-WelaIisAuditPolicyMask -Guid $reg) -band 1)) 'File System and Registry success auditing are enabled.'
@@ -181,10 +182,10 @@ try {
     $newBackups = @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })
     Assert ($newBackups.Count -eq 1 -and $configure.Output -match [regex]::Escape("appcmd restore backup $($newBackups[0])")) 'IIS configuration is backed up once and the restore command is printed.'
     $id = $newBackups[0]
-    $store = Get-WelaIisBackupDirectory
+    $store = Get-WelaBackupDirectory
     Assert (-not @(Get-ChildItem -LiteralPath $store -Filter "$id.*.pending").Count) 'Only complete records remain after Configure.'
-    $list = Public 'list' @('-IisAuditAction', 'ListBackups')
-    Assert ($list.ExitCode -eq 0 -and $list.Output -match $id -and $configure.Output -match "Restore -IisAuditBackup $id") 'The protected rollback record has the same ID as the IIS backup.'
+    $list = Public 'list' @('-Action', 'ListBackups')
+    Assert ($list.ExitCode -eq 0 -and $list.Output -match $id -and $configure.Output -match "Restore -Backup $id") 'The protected rollback record has the same ID as the IIS backup.'
     $saved = Read-WelaIisBackupFile $id before
     $receipt = Read-WelaIisBackupFile $id after
     $duplicateRejected = $false
@@ -195,7 +196,7 @@ try {
     $after = Get-WelaIisAuditPlan
     Assert (@($after.Rules | Where-Object { $_.State -notin @('Ready', 'NotApplicable') }).Count -eq 0 -and $configure.Output -match '\[READY\] IIS2Bleed request rules') "Every applicable rule has its prerequisites: $(@($after.Rules | ForEach-Object { $_.Id + '=' + $_.State }) -join ', ')"
 
-    $again = Public 'repeat' @('-IisAuditAction', 'Configure', '-Auto')
+    $again = Public 'repeat' @('-Auto')
     Assert ($again.ExitCode -eq 0 -and $again.Output -match 'Nothing to change' -and $again.Output -notmatch '(?m)^\[OK\] ' -and @(WelaBackups).Count -eq $originalBackups.Count + 1) 'A second run is idempotent.'
     Assert ($again.Output -notmatch 'Additional verification:|Application request logging:') 'The repeat run reports no pending or completed application edits.'
 
@@ -246,7 +247,7 @@ try {
         Assert ($row.Count -eq 1 -and $row[0].Status -eq 'NotLoaded') "A pool profile that is not loaded is reported: $(@($row | ForEach-Object Status) -join ',')"
         $unloadedAudit = Public 'audit-unloaded' @()
         Assert ($unloadedAudit.ExitCode -eq 1 -and $unloadedAudit.Output -match '\[NOT LOADED\]') "Audit fails while a pool profile cannot be read: $($unloadedAudit.Output)"
-        $unloadedRestore = Public 'restore-unloaded' @('-IisAuditAction', 'Restore', '-IisAuditBackup', $id, '-IisAuditControl', 'Sacl', '-Auto')
+        $unloadedRestore = Public 'restore-unloaded' @('-Action', 'Restore', '-Backup', $id, '-Control', 'Sacl', '-Auto')
         Assert ($unloadedRestore.ExitCode -eq 1 -and $unloadedRestore.Output -match 'is not loaded' -and $unloadedRestore.Output -match 'Nothing was changed') "Restore changes nothing while the pool profile is not loaded: $($unloadedRestore.Output)"
         Assert (-not (ProfileLoaded)) 'WELA did not load the pool profile.'
     } else { Write-Host "SKIP: the profile of $profilePool stayed loaded after the pool stopped." }
@@ -254,10 +255,14 @@ try {
     StartProfilePool
 
     # Verify the public rollback command rather than relying on fixture cleanup.
-    $restoreArgs = @('-IisAuditAction', 'Restore', '-IisAuditBackup', $id, '-Auto')
+    $restoreArgs = @('-Action', 'Restore', '-Backup', $id, '-Auto')
     $configuredHash = (Get-FileHash -LiteralPath $apphost).Hash
     $protectedPath = Join-Path $store "$id.before"
     $good = [IO.File]::ReadAllBytes($protectedPath)
+    # Older IIS backups and the new command share a format and purpose string.
+    $legacySalt = [Text.Encoding]::UTF8.GetBytes("WELA.iis-auditing.v1.$id.before")
+    $legacyJson = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($good, $legacySalt, 'LocalMachine'))
+    Assert ((ConvertFrom-Json -InputObject $legacyJson).Id -ceq $id) 'Existing IIS backup format is preserved.'
     try {
         $bad = $good.Clone()
         $bad[$bad.Length - 1] = $bad[$bad.Length - 1] -bxor 1
@@ -269,7 +274,7 @@ try {
     $stale = Public 'stale' $restoreArgs
     Assert ($stale.ExitCode -eq 1 -and $stale.Output -match 'post-change state' -and (Get-FileHash -LiteralPath $apphost).Hash -eq $configuredHash -and (Get-WelaIisAuditPolicyMask $reg) -eq 3) "A concurrent policy change blocks restore before IIS changes: $($stale.Output)"
     SetMask $reg 1
-    $partial = Public 'restore-sacl' ($restoreArgs + @('-IisAuditControl', 'Sacl'))
+    $partial = Public 'restore-sacl' ($restoreArgs + @('-Control', 'Sacl'))
     Assert ($partial.ExitCode -eq 0 -and $partial.Output -notmatch 'stops IIS' -and (Get-FileHash -LiteralPath $apphost).Hash -eq $configuredHash -and (Get-WelaIisAuditPolicyMask $reg) -eq 1) "SACL-only restore leaves IIS and policy intact: $($partial.Output)"
     foreach ($t in $targets) {
         Assert ((SaclText $t) -ceq $originalAuditEntries[$t.NativeName]) "Original audit entries restored on $($t.Display)."
@@ -291,7 +296,7 @@ try {
     $centralPlan = Get-WelaIisW3cPlan
     $centralScope = @($centralPlan.Scopes | Where-Object Id -eq 'Central W3C log')
     Assert ($centralScope.Count -eq 1 -and ($centralScope[0].Missing -join ',') -ceq 'SiteName') 'Central W3C needs a site identity even with all per-site fields.'
-    $centralRun = Public 'central-configure' @('-IisAuditAction', 'Configure', '-IisAuditControl', 'W3cLogging', '-Auto')
+    $centralRun = Public 'central-configure' @('-Action', 'Configure', '-Control', 'W3cLogging', '-Auto')
     Assert ($centralRun.ExitCode -eq 0) "Central configuration succeeds: $($centralRun.Output)"
     $central = Read-WelaIisCentralLog
     Assert ($central.Mode -eq 'CentralW3C' -and (ConvertTo-WelaIisFlagList $central.LogFile.logExtFileFlags) -contains 'SiteName') 'IIS records the site in central W3C mode.'

@@ -33,6 +33,18 @@ Periksa ukuran file log peristiwa Windows dengan rekomendasi Yamato Security dan
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+Memeriksa log W3C IIS dan audit Windows tanpa mengubah pengaturan.
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+Memeriksa audit berkas dan kunci registri tanpa mengubah pengaturan.
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 Perintah `configure` menetapkan kebijakan audit log peristiwa Windows dan ukuran file yang direkomendasikan.
 
@@ -46,6 +58,27 @@ Terapkan pengaturan rekomendasi Australian Signals Directorate tanpa prompt konf
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+Mengatur pencatatan log IIS dan audit Windows terkait.
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+Mengatur kebijakan audit dan entri SACL pada objek yang dipilih.
+
+`.\WELA.ps1 configure-sacl`
+
+### Pencadangan dan pemulihan
+
+Jalankan perintah sebagai administrator. Kedua perintah konfigurasi mencadangkan pengaturan terkait secara lokal. Gunakan ID cadangan dari perintah yang sesuai di komputer yang sama. Pemulihan `W3cLogging` menghentikan IIS dan mengembalikan konfigurasi IIS di seluruh server.
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### Contoh perintah `update-rules`

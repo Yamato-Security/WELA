@@ -33,6 +33,18 @@ Vérifier la taille des fichiers du journal d'événements Windows avec les reco
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+Vérifie la journalisation W3C d’IIS et l’audit Windows en lecture seule.
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+Vérifie l’audit des fichiers et des clés de registre en lecture seule.
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 La commande `configure` définit la stratégie d'audit du journal d'événements Windows et la taille des fichiers recommandées.
 
@@ -46,6 +58,27 @@ Appliquer les paramètres recommandés par l'Australian Signals Directorate sans
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+Configure les journaux IIS et l’audit Windows associé.
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+Configure la stratégie d’audit et les entrées SACL ciblées.
+
+`.\WELA.ps1 configure-sacl`
+
+### Sauvegarde et restauration
+
+Exécutez les commandes en tant qu’administrateur. Les deux commandes de configuration sauvegardent les paramètres concernés localement. Utilisez l’identifiant de la commande correspondante sur le même ordinateur. La restauration de `W3cLogging` arrête IIS et rétablit la configuration IIS de tout le serveur.
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### Exemples de la commande `update-rules`

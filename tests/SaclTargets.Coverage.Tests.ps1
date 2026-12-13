@@ -6,6 +6,205 @@ function Assert($Value, [string]$Message) {
     if (-not $Value) { throw "FAILED: $Message" }
     $script:assertions++
 }
+# Backup and restore guards. Use in-memory policy and SACL images so these
+# cases can run without a Windows host or any actual changes.
+& {
+    $id = (New-WelaSaclBackup).Id
+    Assert ($id -cmatch $WelaSaclBackupPattern -and $id -cnotmatch $WelaIisBackupPattern) 'Backup IDs cannot cross the IIS and SACL commands.'
+    $key = 'MACHINE\SOFTWARE\Microsoft\Netsh'
+    $target = [pscustomobject]@{ NativeName=$key; NativeType=4; Kind='Registry'; Display='Netsh' }
+    $data = @{
+        Answer = ''; Mutate = $false; Silent = $false; Policy = 3; Acl = 'new'; Writes = @(); Reads = 0
+        Saved = [pscustomobject]@{ Complete=$true; Items=@(
+            [pscustomobject]@{ Group='AuditPolicy'; Key='Registry'; Before=2; After=3 }
+            [pscustomobject]@{ Group='Sacl'; Key=$key; Before='old'; After='middle' }
+            [pscustomobject]@{ Group='Sacl'; Key=$key; Before='middle'; After='new' }
+        ) }
+    }
+    function Enable-WelaPrivilege { @{ SeSecurityPrivilege=$true } }
+    function Read-WelaSaclBackup { $data.Saved }
+    function Get-WelaSaclObjects { $target; if ($data.Extra) { $data.Extra } }
+    function Get-WelaExplicitSaclImage($Image) { $Image }
+    function ConvertTo-WelaIisSaclImage($Acl) { $Acl }
+    function Merge-WelaSaclImage($Original, $Current) { $Original }
+    function Read-WelaIisRawSacl($Object) {
+        $data.Reads++
+        if ($Object.NativeName -ne $key) {
+            $data.ExtraReads++
+            throw [ComponentModel.Win32Exception]::new($data.ReadError)
+        }
+        if ($data.Vanished) { throw [ComponentModel.Win32Exception]::new(2) }
+        $data.Acl
+    }
+    function Get-WelaIisAuditPolicyMask { $data.Reads++; $data.Policy }
+    function Set-WelaIisSaclImage($Object, $New) {
+        $data.Writes += 'Sacl'
+        if (-not $data.Silent) { $data.Acl = $New }
+    }
+    function Set-WelaSaclPolicyMask($Name, $Mask) { $data.Writes += 'Policy'; $data.Policy = $Mask }
+    function Read-Host {
+        if ($data.Mutate) { $data.Policy = 1 }
+        if ($data.Vanish) { $data.Vanished = $true }
+        $data.Answer
+    }
+    function Refuses([string]$Pattern, [switch]$Prompt) {
+        try { Restore-WelaSaclBackup $id -Auto:(-not $Prompt) 6>$null }
+        catch { return ($_.Exception.Message -match $Pattern) }
+        return $false
+    }
+
+    $data.Saved.Complete = $false
+    Assert ((Refuses 'interactive review') -and -not $data.Reads) 'An interrupted backup must never be restored unattended.'
+    $data.Saved.Complete = $true
+    Restore-WelaSaclBackup $id 6>$null
+    Assert (-not $data.Writes.Count -and $data.Reads -eq 2) 'Enter declines the restore, with one check per distinct setting.'
+    $data.Answer = 'y'
+    $data.Mutate = $true
+    Assert ((Refuses 'post-change state' -Prompt) -and -not $data.Writes.Count) 'Confirmation-time drift blocks all writes.'
+    $data.Policy = 3
+    $data.Mutate = $false
+    $data.Acl = 'unrelated'
+    Assert ((Refuses 'post-change state') -and -not $data.Writes.Count) 'Later SACL edits block policy rollback too.'
+    $data.Acl = 'new'
+    $data.Silent = $true
+    Assert ((Refuses 'verification failed') -and ($data.Writes -join ',') -eq 'Sacl') 'A silent write failure stops before changing policy.'
+    $data.Writes = @()
+    $data.Silent = $false
+    Restore-WelaSaclBackup $id 6>$null
+    Assert ($data.Acl -ceq 'old' -and $data.Policy -eq 2 -and ($data.Writes -join ',') -eq 'Sacl,Policy') 'Restore collapses multiple writes to the original and restores policy last.'
+    Restore-WelaSaclBackup $id -Auto 6>$null
+    Assert ($data.Writes.Count -eq 2) 'A second restore makes no changes.'
+    $removed = 'MACHINE\SYSTEM\CurrentControlSet\Services\Uninstalled\Parameters'
+    $data.Saved.Items += [pscustomobject]@{ Group='Sacl'; Key=$removed; Before='old'; After='new' }
+    $data.Acl = 'new'
+    $out = Restore-WelaSaclBackup $id -Auto 6>&1 | Out-String
+    Assert ($out.Contains("[SKIPPED] $removed") -and -not $data.ExtraReads -and $data.Acl -eq 'old') 'Removed targets are reported, never read from the backup path, and do not block other entries.'
+    $data.Extra = [pscustomobject]@{ NativeName=$removed; NativeType=4; Kind='Registry'; Display='Example'; Status='Absent'; ProfilePath=$null }
+    $data.Acl = 'new'
+    $out = Restore-WelaSaclBackup $id -Auto 6>&1 | Out-String
+    Assert ($out.Contains("[SKIPPED] $removed") -and -not $data.ExtraReads -and $data.Acl -eq 'old') 'A confirmed absence during expansion is skipped.'
+    $data.Extra.Status = ''
+    $data.ReadError = 2
+    $data.Acl = 'new'
+    $out = Restore-WelaSaclBackup $id -Auto 6>&1 | Out-String
+    Assert ($out.Contains("[SKIPPED] $removed") -and $data.ExtraReads -eq 1 -and $data.Acl -eq 'old') 'A missing key during inspection is not revisited or recreated.'
+    $data.Writes = @()
+    $data.Acl = 'new'
+    $data.ReadError = 5
+    Assert ((Refuses 'Nothing was changed') -and -not $data.Writes.Count) 'Denied reads must not be treated as absent.'
+    $data.Extra.Status = 'Unknown'
+    Assert ((Refuses 'Cannot verify audit target') -and -not $data.Writes.Count) 'A redirected or unreadable target blocks all writes.'
+    $data.Extra.NativeName = $removed.Replace('Uninstalled', '*')
+    Assert ((Refuses 'Cannot enumerate') -and -not $data.Writes.Count) 'An enumeration failure is not a service uninstall.'
+    $data.Extra = $null
+    $data.Vanish = $true
+    Assert ((Refuses 'Nothing was changed' -Prompt) -and -not $data.Writes.Count) 'A disappearance after confirmation is a change of plan.'
+    $data.Vanished = $false
+    $data.Vanish = $false
+    $data.Policy = 3
+    Restore-WelaSaclBackup $id -Auto -Control AuditPolicy 6>$null
+    Assert ($data.Policy -eq 2 -and $data.Writes.Count -eq 1) 'Policy-only restore does not need the SACL catalog or profiles.'
+    $data.Saved.Items[0].Key = 'DetailedFileShare'
+    Assert (Refuses 'Invalid SACL audit policy') 'A policy checked by audit-sacl is not necessarily writable.'
+
+    $data.Writes = @()
+    $journal = New-WelaSaclBackup
+    function Write-WelaSaclRecord { throw 'disk full' }
+    $rejected = $false
+    try { Enable-WelaSaclPolicies $journal 6>$null } catch { $rejected = $_.Exception.Message -match 'disk full' }
+    Assert ($rejected -and -not $data.Writes.Count) 'Backup failure prevents an unprotected policy write.'
+    $rejected = $false
+    try { Set-WelaBackedUpSacl $journal $target @{ Before = 'old'; After = 'new' } } catch { $rejected = $_.Exception.Message -match 'disk full' }
+    Assert ($rejected -and -not $data.Writes.Count) 'Backup failure prevents an unprotected SACL write.'
+}
+
+# A native registry write refusal is skippable. Backup, read, verification and
+# file errors must never be hidden behind the protected-key exception.
+& {
+    $state = @{ Reads=0; Writes=0; ReadError=0; WriteError=5 }
+    $registry = [pscustomobject]@{ NativeName='MACHINE\SOFTWARE\Example\Agent'; NativeType=4; Kind='Registry'; Display='Third-party agent' }
+    $change = @{ Before='old'; After='new' }
+    function Get-WelaIisSaclChange { $change }
+    function Get-WelaExplicitSaclImage($Image) { $Image }
+    function ConvertTo-WelaIisSaclImage($Acl) { $Acl }
+    function Write-WelaSaclRecord($Journal) { $Journal.Count++ }
+    function Test-WelaLocalSaclPath { $false }
+    function Read-WelaIisRawSacl {
+        $state.Reads++
+        if ($state.ReadError -eq $state.Reads) { throw [ComponentModel.Win32Exception]::new(5) }
+        'old'
+    }
+    function Set-WelaIisSaclImage {
+        $state.Writes++
+        if ($state.WriteError) { throw [ComponentModel.Win32Exception]::new($state.WriteError) }
+    }
+    $journal = New-WelaSaclBackup
+    $out = Set-WelaRegistrySacl $registry $journal 6>&1 | Out-String
+    Assert ($out -match '\[SKIPPED\] Third-party agent' -and $out -match 'audit-sacl' -and $out -notmatch '\[OK\]|Defender') 'A denied third-party registry write is visible and not credited.'
+    Assert ($state.Writes -eq 1 -and $journal.Count -eq 1 -and $journal.Skipped.Contains(0) -and -not $journal.Latest.Count) 'A denied write has no restorable change.'
+    $state.ReadError = 2
+    $failed = $false
+    try { Set-WelaRegistrySacl $registry $journal } catch { $failed = $true }
+    Assert ($failed -and $state.Writes -eq 1 -and $journal.Skipped.Contains(1)) 'Denied pre-write reads fail and exclude the unwritten entry.'
+    $file = [pscustomobject]@{ NativeName='C:\Example.txt'; NativeType=1; Kind='FileSystem'; Flags=192 }
+    $failed = $false
+    try { Set-WelaBackedUpSacl $journal $file $change } catch { $failed = $true }
+    Assert ($failed -and $journal.Skipped.Contains(2)) 'A denied file write still fails.'
+    $state.WriteError = 32
+    $failed = $false
+    try { Set-WelaRegistrySacl $registry $journal } catch { $failed = $true }
+    Assert ($failed -and -not $journal.Skipped.Contains(3)) 'An ambiguous failure stays in the restore journal.'
+    $state.WriteError = 0
+    $state.ReadError = 6
+    $failed = $false
+    try { Set-WelaRegistrySacl $registry $journal } catch { $failed = $true }
+    Assert ($failed -and $state.Reads -eq 6 -and -not $journal.Skipped.Contains(4)) 'A denied readback remains a failure and keeps the preimage.'
+}
+
+& {
+    $calls = @{ Attempts=0; Delays=0 }
+    function Start-Sleep($Milliseconds) { if ($Milliseconds -eq 500) { $calls.Delays++ } }
+    function Invoke-WelaSaclHiveCommand($Arguments) {
+        $calls.Attempts++
+        [pscustomobject]@{ ExitCode=[int]($calls.Attempts -eq 1); Message='busy' }
+    }
+    Close-WelaSaclProfile 'S-1-5-21-1'
+    Assert (-not $calls.Attempts) 'A previously loaded profile is never unloaded.'
+    Close-WelaSaclProfile ('WELA_' + [guid]::NewGuid().ToString('N'))
+    Assert ($calls.Attempts -eq 2 -and $calls.Delays -eq 1) 'An initial unload failure waits and then succeeds on retry.'
+}
+
+& {
+    $calls = @{ Profiles=@(); Services=0; Closed=0; Finished=0; BackupError=$false }
+    function Enable-WelaPrivilege { @{ SeSecurityPrivilege=$true } }
+    function Read-WelaSaclCatalog { @{} }
+    function Get-WelaSaclDefinitions {
+        [pscustomobject]@{ User=$true; Kind='Registry'; Service=$false }
+        [pscustomobject]@{ User=$false; Kind='Registry'; Service=$true }
+    }
+    function Get-WelaUserProfiles { foreach ($n in 1,2) { [pscustomobject]@{ Sid="Profile$n" } } }
+    function Open-WelaSaclProfile($Profile) { $Profile.Sid }
+    function Get-WelaSaclObjects($Defs,$Profile) { if ($Profile) { [pscustomobject]@{ Display=$Profile.Sid; Kind='Registry' } } }
+    function Set-WelaRegistrySacl($Object,$Journal) {
+        $calls.Profiles += $Object.Display
+        if ($calls.BackupError) { $Journal.Failed=$true; throw 'journal failed' }
+    }
+    function Close-WelaSaclProfile($Mount) {
+        if ($Mount) { $calls.Closed++ }
+        if ($Mount -eq 'Profile1') { throw 'profile still mounted' }
+    }
+    function Set-WelaServiceAuditing { $calls.Services++ }
+    function Complete-WelaSaclBackup { $calls.Finished++ }
+    $failure = ''
+    try { Set-AuditSacl -Control Sacl -Auto 6>$null } catch { $failure = $_.Exception.Message }
+    Assert ($failure -match 'unload failures: 1' -and $calls.Closed -eq 2 -and $calls.Finished -eq 1) 'A permanent unload failure fails the run after all cleanup.'
+    Assert (($calls.Profiles -join ',') -eq 'Profile1,Profile2' -and $calls.Services -eq 1) 'Later profiles and service targets are still processed.'
+    $calls.BackupError = $true
+    $failure = ''
+    try { Set-AuditSacl -Control Sacl -Auto 6>$null } catch { $failure = $_.Exception.Message }
+    Assert ($failure -match 'journal failed' -and $calls.Profiles.Count -eq 3 -and $calls.Services -eq 1) 'Cleanup does not hide a journal error or permit further writes.'
+}
+
 function Ace([int]$Mask, [int]$Flags, [string]$Sid = 'S-1-1-0', [bool]$Ordinary = $true) {
     [pscustomobject]@{ Mask = $Mask; Flags = $Flags; Sid = $Sid; Ordinary = $Ordinary }
 }
@@ -302,7 +501,11 @@ foreach ($script:catalogs in $false,$true) {
         if ($initialError) { throw [ComponentModel.Win32Exception]::new($initialError) }
         [pscustomobject]@{ Before = 'old'; After = 'new' }
     }
-    function Set-WelaServiceImage { param($Target,$Change) throw [ComponentModel.Win32Exception]::new($writeError) }
+    function Set-WelaServiceImage {
+        param($Target,$Change)
+        if ($writeError -eq 5) { return 'Protected' }
+        throw [ComponentModel.Win32Exception]::new($writeError)
+    }
     function Read-WelaIisSaclAces { param($Target) if ($inherited) { Ace 2 210 } }
     $initialError = 2
     Assert ((Set-WelaServiceEntry $protected -AllowAbsent) -eq 'Absent') 'Optional initially missing keys are skipped.'
@@ -336,7 +539,8 @@ foreach ($script:catalogs in $false,$true) {
     $protected.Display = "$WelaServicesRoot\Example\Parameters"
     $denied = $false
     try { $null = Set-WelaServiceEntry $protected } catch { $denied = $_.Exception.GetBaseException().NativeErrorCode -eq 5 }
-    Assert $denied 'The protected-key exception does not apply to other services.'
+    Assert $denied 'The migration exception does not apply to other services.'
+    Assert ((Set-WelaServiceEntry $protected -SkipDeniedWrite) -eq 'Protected') 'Ordinary configuration can report a protected third-party service without removing inherited entries.'
 }
 
 # Any enumeration or replacement failure blocks legacy removal. Only genuine

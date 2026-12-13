@@ -22,6 +22,17 @@ function Run([string]$Label, [string]$Script, [switch]$Migrate) {
     }
     return $out
 }
+function RunBackup([string]$Label, [string]$Script, [string[]]$Options, [int]$Expected = 0) {
+    $text = & $engine -NoLogo -NoProfile -NonInteractive -File $Script configure-sacl @Options 2>&1 | Out-String
+    $result = $LASTEXITCODE
+    $text | Set-Content -LiteralPath (Join-Path $root "$Label.txt") -Encoding UTF8
+    if ($result -ne $Expected) { throw "$Label exited $result. $($text -split '\r?\n' | Select-Object -Last 10)" }
+    return $text
+}
+function BackupId([string]$Text) {
+    if ($Text -notmatch 'Verified backup: (WELA-SACL-\d{8}-\d{6}-[a-f0-9]{12})') { throw 'Missing verified SACL backup.' }
+    return $Matches[1]
+}
 function Key([string]$Sub) {
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
     try { return $base.OpenSubKey($Sub) } finally { $base.Close() }
@@ -128,8 +139,14 @@ Assert ($first -match '\[(OK|WARN)\] HKLM:\\SYSTEM\\CurrentControlSet\\Services\
 # Background volume: registry object-access events written while the runner sits idle.
 $quietStart = Get-Date
 Start-Sleep -Seconds 120
-$quiet = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656, 4657, 4663; StartTime = $quietStart } -ErrorAction SilentlyContinue | ForEach-Object {
-    $x = [xml]$_.ToXml(); $d = @{ Id = $_.Id }; foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' }; [pscustomobject]$d
+$quietEnd = Get-Date
+# Get-WinEvent can round a DateTime in FilterHashtable down to the second.
+# The last few migration operations can then look like idle activity. Check
+# event timestamps at full precision, including the entire 120-second window.
+Write-Host "Idle interval: $($quietStart.ToString('o')) through $($quietEnd.ToString('o'))"
+$quiet = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656, 4657, 4663; StartTime = $quietStart.AddSeconds(-1) } -ErrorAction SilentlyContinue |
+    Where-Object { $_.TimeCreated -ge $quietStart -and $_.TimeCreated -lt $quietEnd } | ForEach-Object {
+    $x = [xml]$_.ToXml(); $d = @{ Id = $_.Id; TimeCreated = $_.TimeCreated.ToString('o'); RecordId = $_.RecordId }; foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' }; [pscustomobject]$d
 } | Where-Object { $_.ObjectType -eq 'Key' })
 $top = $quiet | Group-Object Id, ObjectName, ProcessName | Sort-Object Count -Descending | Select-Object -First 20 Count, Name
 $top | Format-Table -AutoSize | Out-String -Width 400 | Set-Content -LiteralPath (Join-Path $root 'quiet-window.txt') -Encoding UTF8
@@ -164,6 +181,7 @@ foreach ($name in 'WdFilter','WdNisSvc') {
         Assert ($first -match '\[WARN\] [^\r\n]+\\\*\\Parameters : [^\r\n]+[1-9]\d* protected') 'A protected target is included in a warning summary.'
     }
 }
+$idsBeforeRepeat = RunBackup 'list-pre-repeat' $wela @('-Action','ListBackups')
 $second = Run 'repeat' $wela -Migrate
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[OK\] HK' }).Count) 'A second run adds no registry audit entries.'
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[ERROR\]' }).Count) 'A second run reports no errors.'
@@ -172,9 +190,13 @@ Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[ERROR\]' })
 # legitimately yield exit 1. It must still be reported as Unknown, never as covered.
 $beforeControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
 $beforeMounts = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like 'WELA_*' })
-$check = & $engine -NoLogo -NoProfile -NonInteractive -File $wela sacl-auditing -OutType csv 2>&1 | Out-String
+$idsBefore = RunBackup 'list' $wela @('-Action','ListBackups')
+Assert ($idsBefore -ceq $idsBeforeRepeat -and $second -notmatch 'Verified backup') 'No rollback ID for a repeat run with only denied writes.'
+Assert ($idsBefore.Contains((BackupId $first))) 'Original configuration has a listed rollback ID.'
+$check = & $engine -NoLogo -NoProfile -NonInteractive -File $wela audit-sacl -OutType csv 2>&1 | Out-String
 $checkExit = $LASTEXITCODE
-$check | Set-Content -LiteralPath (Join-Path $root 'sacl-auditing.txt') -Encoding UTF8
+$check | Set-Content -LiteralPath (Join-Path $root 'audit-sacl.txt') -Encoding UTF8
+Assert ((RunBackup 'list-after-audit' $wela @('-Action','ListBackups')) -ceq $idsBefore) 'Read-only audit did not create or change any backup IDs.'
 Assert ($check -match 'SACL reports saved' -and $check -notmatch '\[ERROR\]') "Verification produces reports: $check"
 $targetRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Targets.csv'))
 $ruleRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Rules.csv'))
@@ -254,6 +276,8 @@ $mini = Join-Path $root 'fixture-codex'
 $null = New-Item -ItemType Directory -Path (Join-Path $mini 'config') -Force
 $fixtureScript = Join-Path $mini 'WELA.ps1'
 Copy-Item -LiteralPath $wela -Destination $fixtureScript
+$noCatalog = RunBackup 'missing-catalog' $fixtureScript @('-Control','Sacl','-Auto') 1
+Assert ($noCatalog -match 'audit_sacl_targets.json' -and $noCatalog -match 'WELA.ps1 update-rules' -and $noCatalog -match 'reinstall') 'Missing target catalog gives recovery steps before configuration.'
 $subKey = 'SOFTWARE\WelaSacl-' + [guid]::NewGuid().ToString('N')
 $missingKey = $subKey + '-absent'
 @{
@@ -278,13 +302,35 @@ try {
     Assert (@(AuditRules $subKey | Where-Object { -not $_.IsInherited -and ([int]$_.RegistryRights -band 0x20000) }).Count -gt 0) 'Opt-in sets the requested read right.'
     Assert (-not (Exists $missingKey)) 'Opt-in does not create absent keys.'
     Assert (($fixtureDefault + $opt) -notmatch 'Enumerating user profiles') 'A machine-only catalog never opens offline user hives.'
+    $optId = BackupId $opt
+    $optRestore = RunBackup 'opt-restore' $fixtureScript @('-Action','Restore','-Backup',$optId,'-Auto')
+    Assert ($optRestore -match 'Verified the selected settings' -and -not @(AuditRules $subKey | Where-Object { -not $_.IsInherited }).Count) 'Restore includes optional keys without a second opt-in.'
 } finally {
     [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($subKey)
 }
 
+. $wela help 6>$null
+# Real native stderr under Stop must reach the exit-code handler on 5.1 and 7.
+& {
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $true
+    $retry = @{ Count=0 }
+    function Start-Sleep($Milliseconds) { if ($Milliseconds -eq 500) { $retry.Count++ } }
+    $message = ''
+    try { Close-WelaSaclProfile ('WELA_' + [guid]::NewGuid().ToString('N')) }
+    catch { $message = $_.Exception.Message }
+    Assert ($retry.Count -eq 1 -and $message -match 'Could not unload hive') 'A failed native unload retries exactly once under Stop.'
+    $badHive = Join-Path $root 'bad-hive-codex'
+    $null = New-Item -ItemType Directory -Path $badHive
+    [IO.File]::WriteAllText((Join-Path $badHive 'NTUSER.DAT'), 'Not a registry hive')
+    $message = ''
+    try { $null = Open-WelaSaclProfile ([pscustomobject]@{ Sid='TestProfile'; Loaded=$false; Path=$badHive }) }
+    catch { $message = $_.Exception.Message }
+    Assert ($message -match 'Cannot load profile TestProfile' -and $ErrorActionPreference -eq 'Stop' -and $PSNativeCommandUseErrorActionPreference) 'A failed load identifies the profile and preserves the caller preferences.'
+}
+
 # The user-file code path must preserve access permissions and produce a real
 # Security 4663 for a benign read. No browser or user data is accessed.
-. $wela help 6>$null
 & {
     $null = Enable-WelaPrivilege -Privileges 'SeSecurityPrivilege'
     $probeName = 'wela-' + [guid]::NewGuid().ToString('N') + '.txt'
@@ -294,7 +340,9 @@ try {
     $fixture = [pscustomobject]@{ files = @([pscustomobject]@{ path = $probe; inherit = $false; rights = @('ReadData'); note = 'Read probe' }) }
     $objects = @(Get-WelaSaclObjects (Get-WelaSaclDefinitions $fixture))
     Assert ($objects.Count -eq 1 -and -not $objects[0].Status) 'A local regular file can be inspected.'
-    Set-WelaSaclFiles $objects
+    $journal = New-WelaSaclBackup
+    try { Set-WelaSaclFiles $objects $journal }
+    finally { Complete-WelaSaclBackup $journal }
     $acl = (Get-WelaIisSaclChange $objects[0])
     Assert ($acl.Before -and $acl.Before -ceq $acl.After) 'The file audit entry is idempotent.'
     Assert ((Get-Acl -LiteralPath $probe).Sddl -eq $before) 'The owner, group and DACL remain unchanged.'
@@ -322,6 +370,129 @@ try {
     }
     Assert ($reads.Count -gt 0) 'The read probe generated Security 4663 with FILE_READ_DATA.'
 }
+
+# Remove only throwaway targets created by this test. An absent registry key
+# reaches the native SACL reader, whereas an absent file is found during expansion.
+& {
+    $configPath = Join-Path $mini 'config/audit_sacl_targets.json'
+    $keptKey = 'SOFTWARE\WelaSurviving-' + [guid]::NewGuid().ToString('N')
+    $goneKey = 'SOFTWARE\WelaRemoved-' + [guid]::NewGuid().ToString('N')
+    $goneFile = Join-Path $root 'removed-target.txt'
+    [IO.File]::WriteAllText($goneFile, 'test')
+    foreach ($k in $keptKey,$goneKey) { [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($k).Close() }
+    try {
+        @{
+            registry_existing = @(foreach ($k in $keptKey,$goneKey) { @{path="HKLM:\$k"; rights=@('SetValue'); inherit=$false} })
+            files = @(@{path=$goneFile; rights=@('ReadData'); inherit=$false})
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configPath -Encoding UTF8
+        $installed = RunBackup 'missing-targets-setup' $fixtureScript @('-Control','Sacl','-Auto')
+        $undo = @('-Action','Restore','-Backup',(BackupId $installed),'-Auto')
+        Assert ((Explicit $keptKey) -and (Explicit $goneKey)) 'Both disposable registry keys received audit entries.'
+        [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($goneKey)
+        [IO.File]::Delete($goneFile)
+        $hidden = "$configPath.test"
+        [IO.File]::Move($configPath, $hidden)
+        try {
+            $blocked = RunBackup 'restore-missing-catalog' $fixtureScript $undo 1
+            Assert ($blocked -match 'WELA.ps1 update-rules' -and (Explicit $keptKey)) 'A missing catalog blocks SACL restore with recovery steps.'
+        } finally { [IO.File]::Move($hidden, $configPath) }
+        $restored = RunBackup 'restore-missing-targets' $fixtureScript $undo
+        Assert ($restored.Contains($goneKey) -and $restored.Contains($goneFile) -and $restored -match 'Skipped 2 target') 'Both disappeared targets are reported.'
+        Assert (-not (Explicit $keptKey) -and -not (Exists $goneKey) -and -not [IO.File]::Exists($goneFile)) 'Remaining audit entries are restored without recreating anything.'
+        Assert ((RunBackup 'restore-missing-repeat' $fixtureScript $undo) -match 'Nothing to restore') 'A repeated restore with missing targets is idempotent.'
+    } finally {
+        foreach ($k in $keptKey,$goneKey) { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($k, $false) }
+    }
+}
+
+# Round-trip a file, a newly provisioned key and all policy masks. The test
+# deliberately edits the new registry key AFTER the backup. Restore must never
+# remove this value, owner, file contents or access permissions.
+& {
+    $probe = Join-Path $root 'rollback.txt'
+    [IO.File]::WriteAllText($probe, 'unchanged')
+    $permissions = (Get-Acl -LiteralPath $probe).Sddl
+    $probeTarget = [pscustomobject]@{ NativeType = 1; NativeName = $probe }
+    $beforeFile = Get-WelaExplicitSaclImage (ConvertTo-WelaIisSaclImage (Read-WelaIisRawSacl $probeTarget))
+    $key = 'SOFTWARE\WelaRoundTrip-' + [guid]::NewGuid().ToString('N')
+    $fixture = @{
+        registry = @(@{ path = "HKLM:\$key"; rights = @('SetValue'); inherit = $true })
+        files = @(@{ path = $probe; rights = @('ReadData'); inherit = $false })
+    }
+    $configPath = Join-Path $mini 'config/audit_sacl_targets.json'
+    $fixture | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configPath -Encoding UTF8
+    $mask = @{ 'File System' = 0; 'Registry' = 1; 'Handle Manipulation' = 2 }
+    try {
+        foreach ($k in $mask.Keys) { Set-WelaSaclPolicyMask $k $mask[$k] }
+        $run = Run 'roundtrip' $fixtureScript
+        $id = BackupId $run
+        $argsRestore = @('-Action','Restore','-Backup',$id,'-Auto')
+        Assert ($run.Contains("configure-sacl -Action Restore -Backup $id")) 'The restore command can be copied as printed.'
+        foreach ($k in $mask.Keys) { Assert ((Get-WelaIisAuditPolicyMask $WelaSaclWriteGuids[$k]) -eq 3) "$k now audits both outcomes." }
+        Assert ((Run 'roundtrip-noop' $fixtureScript) -notmatch 'Verified backup:') 'Idempotent configuration creates no new backup.'
+        $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($key, $true)
+        try { $rk.SetValue('KeepMe', 'after') } finally { $rk.Close() }
+        $protectedPath = Join-Path (Get-WelaBackupDirectory -Sacl) "$id.backup"
+        $good = [IO.File]::ReadAllBytes($protectedPath)
+        try {
+            # Drop the last record at a frame boundary to model a process
+            # stopped after a write but before the receipt was committed.
+            $position = 0
+            while ($position -lt $good.Length) {
+                $lastRecord = $position
+                $position += 4 + [BitConverter]::ToInt32($good, $position)
+            }
+            [IO.File]::WriteAllBytes($protectedPath, [byte[]]$good[0..($lastRecord - 1)])
+            $interrupted = RunBackup 'interrupted' $fixtureScript $argsRestore 1
+            Assert ($interrupted -match 'interactive review' -and (Explicit $key)) 'A valid but interrupted journal cannot be restored with -Auto.'
+            $bad = $good.Clone()
+            $bad[50] = $bad[50] -bxor 1
+            [IO.File]::WriteAllBytes($protectedPath, $bad)
+            $rejected = RunBackup 'tampered' $fixtureScript $argsRestore 1
+            Assert ($rejected -match 'Nothing was changed' -and (Explicit $key)) 'Tampering with a protected backup blocks restore.'
+        } finally { [IO.File]::WriteAllBytes($protectedPath, $good) }
+        $edit = Get-WelaIisSaclChange ([pscustomobject]@{ NativeType = 1; NativeName = $probe; Flags = 192; Mask = 2 })
+        Assert ($edit.Before -cne $edit.After) 'The test edit adds another explicit file audit entry.'
+        try {
+            Set-WelaIisSaclImage $probeTarget $edit.After
+            $stale = RunBackup 'later-file-edit' $fixtureScript $argsRestore 1
+            Assert ($stale -match 'post-change state' -and (Explicit $key)) 'A later file audit change blocks registry restore before the first write.'
+        } finally { Set-WelaIisSaclImage $probeTarget $edit.Before }
+        Set-WelaSaclPolicyMask 'Registry' 2
+        $refusal = RunBackup 'stale' $fixtureScript $argsRestore 1
+        Assert ($refusal -match 'post-change state' -and (Explicit $key) -and (Get-WelaIisAuditPolicyMask $WelaIisFileSystemGuid) -eq 3) 'A later edit blocks all selected groups before the first write.'
+        $partial = RunBackup 'sacl-only' $fixtureScript ($argsRestore + @('-Control','Sacl'))
+        Assert ($partial -match 'Verified the selected settings' -and (Get-WelaIisAuditPolicyMask $WelaIisRegistryGuid) -eq 2) 'Selective SACL restore leaves policy intact.'
+        Assert ((Get-WelaExplicitSaclImage (ConvertTo-WelaIisSaclImage (Read-WelaIisRawSacl $probeTarget))) -ceq $beforeFile) 'File SACL restored.'
+        Assert ((Get-Acl -LiteralPath $probe).Sddl -ceq $permissions -and [IO.File]::ReadAllText($probe) -ceq 'unchanged') 'File permissions and contents preserved.'
+        Assert (-not (Explicit $key) -and [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\$key",'KeepMe',$null) -ceq 'after') 'New audit entry removed without deleting the key or its data.'
+        Set-WelaSaclPolicyMask 'Registry' 3
+        $full = RunBackup 'restore-all' $fixtureScript $argsRestore
+        Assert ($full -match 'Verified the selected settings') 'Remaining groups restored.'
+        foreach ($k in $mask.Keys) { Assert ((Get-WelaIisAuditPolicyMask $WelaSaclWriteGuids[$k]) -eq $mask[$k]) "$k restored both original bits." }
+        Assert ((RunBackup 'restore-repeat' $fixtureScript $argsRestore) -match 'Nothing to restore') 'Restore is idempotent.'
+        $only = RunBackup 'config-sacl-only' $fixtureScript @('-Control','Sacl','-Auto')
+        Assert ((Explicit $key) -and (Get-WelaIisAuditPolicyMask $WelaIisRegistryGuid) -eq 1) 'Configuring only entries leaves audit policy alone.'
+        $null = RunBackup 'undo-entries' $fixtureScript @('-Action','Restore','-Backup',(BackupId $only),'-Auto')
+        $policyOnly = RunBackup 'config-policy-only' $fixtureScript @('-Control','AuditPolicy','-Auto')
+        Assert (-not (Explicit $key) -and (Get-WelaIisAuditPolicyMask $WelaIisRegistryGuid) -eq 3) 'Configuring only audit policy leaves entries alone.'
+        $null = RunBackup 'undo-policy' $fixtureScript @('-Action','Restore','-Backup',(BackupId $policyOnly),'-Control','AuditPolicy','-Auto')
+        Assert ((Get-WelaIisAuditPolicyMask $WelaIisRegistryGuid) -eq 1) 'Policy-only restore preserves the previous success bit.'
+    } finally {
+        foreach ($k in $mask.Keys) { Set-WelaSaclPolicyMask $k 3 }
+        if (Exists $key) { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($key) }
+    }
+}
+
+if ($PreviousWelaDir) {
+    $undoUpgrade = RunBackup 'undo-upgrade' $wela @('-Action','Restore','-Backup',(BackupId $upgrade),'-Auto')
+    Assert ($undoUpgrade -match 'Verified the selected settings' -and @(BroadServicesRule).Count -eq 1) 'Rolling back migration reinstates broad Services auditing.'
+    Assert (@(AuditRules "$svc\WinSock2\Parameters" | Where-Object { -not $_.IsInherited -and [int]$_.RegistryRights -eq 6 -and $_.InheritanceFlags -eq 'ContainerInherit' }).Count -eq 1) 'Restores WinSock2 despite changes inherited from Services.'
+}
+$undoFirst = RunBackup 'undo-configure' $wela @('-Action','Restore','-Backup',(BackupId $first),'-Auto')
+Assert ($undoFirst -match 'Verified the selected settings' -and -not (Explicit 'SYSTEM\CurrentControlSet\Control')) 'The full catalog can be rolled back.'
+$finalMounts = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like 'WELA_*' })
+Assert (($finalMounts -join ',') -eq ($beforeMounts -join ',')) 'No temporary profile mounts remain after restore.'
 
 $summary = foreach ($label in 'configure', 'upgrade', 'repeat') {
     $text = Get-Content -Raw -LiteralPath (Join-Path $root "$label.txt")

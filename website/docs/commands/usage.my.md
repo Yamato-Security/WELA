@@ -33,6 +33,18 @@ Windows event log file size ကို Yamato Security ၏ အကြံပြု�
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+IIS W3C မှတ်တမ်းတင်မှုနှင့် Windows စစ်ဆေးမှုကို ဆက်တင်များ မပြောင်းလဲဘဲ စစ်ဆေးသည်။
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+ဖိုင်များနှင့် Registry ကီးများ၏ စစ်ဆေးမှုဆက်တင်များကို မပြောင်းလဲဘဲ စစ်ဆေးသည်။
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 `configure` command သည် အကြံပြုထားသော Windows event log audit policy နှင့် file size ကို သတ်မှတ်ပေးပါသည်။
 
@@ -46,6 +58,27 @@ Australian Signals Directorate ၏ အကြံပြုထားသော setti
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+IIS မှတ်တမ်းတင်မှုနှင့် သက်ဆိုင်ရာ Windows စစ်ဆေးမှုကို သတ်မှတ်သည်။
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+စစ်ဆေးမှုမူဝါဒနှင့် ရွေးချယ်ထားသော SACL အချက်များကို သတ်မှတ်သည်။
+
+`.\WELA.ps1 configure-sacl`
+
+### အရန်သိမ်းခြင်းနှင့် ပြန်လည်ရယူခြင်း
+
+စီမံခန့်ခွဲသူအဖြစ် လုပ်ဆောင်ပါ။ ဆက်တင်သတ်မှတ်သည့် အမိန့်နှစ်ခုစလုံးက သက်ဆိုင်ရာဆက်တင်များကို စက်တွင်း၌ အရန်သိမ်းသည်။ မူလစက်ပေါ်တွင် သက်ဆိုင်ရာအမိန့်၏ အရန်ဖိုင် ID ကို အသုံးပြုပါ။ `W3cLogging` ကို ပြန်လည်ရယူပါက IIS ရပ်တန့်ပြီး ဆာဗာတစ်ခုလုံး၏ IIS ဆက်တင်များ မူလအခြေအနေသို့ ပြန်ရောက်မည်။
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### `update-rules` command နမူနာများ

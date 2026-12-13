@@ -33,6 +33,18 @@ Windows इवेंट लॉग फ़ाइल आकार को Yamato Sec
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+बिना बदलाव किए IIS W3C लॉगिंग और Windows ऑडिट की जाँच करता है।
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+बिना बदलाव किए फ़ाइलों और रजिस्ट्री कुंजियों के ऑडिट की जाँच करता है।
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 `configure` कमांड अनुशंसित Windows इवेंट लॉग ऑडिट पॉलिसी और फ़ाइल आकार सेट करता है।
 
@@ -46,6 +58,27 @@ Australian Signals Directorate की अनुशंसित सेटिं�
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+IIS लॉगिंग और संबंधित Windows ऑडिट सेट करता है।
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+ऑडिट नीति और चुनी गई SACL प्रविष्टियाँ सेट करता है।
+
+`.\WELA.ps1 configure-sacl`
+
+### बैकअप और पुनर्स्थापना
+
+कमांड को व्यवस्थापक के रूप में चलाएँ। दोनों कॉन्फ़िगरेशन कमांड संबंधित सेटिंग्स का स्थानीय बैकअप बनाते हैं। उसी कंप्यूटर पर संबंधित कमांड के बैकअप ID का उपयोग करें। `W3cLogging` को पुनर्स्थापित करने से IIS रुकता है और पूरे सर्वर का IIS कॉन्फ़िगरेशन पिछली स्थिति में लौट जाता है।
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### `update-rules` कमांड के उदाहरण

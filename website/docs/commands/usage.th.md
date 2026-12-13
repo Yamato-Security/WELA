@@ -33,6 +33,18 @@
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+ตรวจสอบการบันทึกข้อมูล W3C ของ IIS และการตรวจสอบของ Windows โดยไม่เปลี่ยนการตั้งค่า
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+ตรวจสอบการตั้งค่าการตรวจสอบไฟล์และคีย์รีจิสทรีโดยไม่แก้ไข
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 คำสั่ง `configure` จะตั้งค่านโยบายการตรวจสอบ (audit policy) ของ Windows event log และขนาดไฟล์ตามที่แนะนำ
 
@@ -46,6 +58,27 @@
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+ตั้งค่าการบันทึกข้อมูลของ IIS และการตรวจสอบของ Windows ที่เกี่ยวข้อง
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+ตั้งค่านโยบายการตรวจสอบและรายการ SACL ของวัตถุที่เลือก
+
+`.\WELA.ps1 configure-sacl`
+
+### การสำรองและคืนค่าการตั้งค่า
+
+เรียกใช้คำสั่งในฐานะผู้ดูแลระบบ คำสั่งตั้งค่าทั้งสองจะสำรองการตั้งค่าที่เกี่ยวข้องไว้ในเครื่อง ให้ใช้ ID ของข้อมูลสำรองจากคำสั่งที่ตรงกันบนคอมพิวเตอร์เครื่องเดิม การคืนค่า `W3cLogging` จะหยุด IIS และย้อนกลับการตั้งค่า IIS ทั้งเซิร์ฟเวอร์
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### ตัวอย่างคำสั่ง `update-rules`

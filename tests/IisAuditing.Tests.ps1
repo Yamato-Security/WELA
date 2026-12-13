@@ -1,4 +1,4 @@
-# Safe unit regressions for iis-auditing: load the IIS functions from WELA.ps1 without dispatching
+# Safe unit regressions for audit-iis and configure-iis: load the IIS functions from WELA.ps1 without dispatching
 # WELA, and mock every host read and write (audit policy, SACLs, registry, appcmd).
 $ErrorActionPreference = 'Stop'
 $tokens = $null
@@ -520,7 +520,7 @@ $script:onBeforeSaved = {
 }
 $r = Configure
 $id = $r.BackupId
-Assert ($id -cmatch $WelaIisBackupPattern -and $script:storage.Count -eq 2 -and (Printed "Restore -IisAuditBackup $id")) 'One backup ID identifies the originals and the completed change record.'
+Assert ($id -cmatch $WelaIisBackupPattern -and $script:storage.Count -eq 2 -and (Printed "Restore -Backup $id")) 'One backup ID identifies the originals and the completed change record.'
 $again = Configure
 Assert (-not $again.BackupId -and $script:storage.Count -eq 2) 'Configure does not create a redundant backup.'
 $before = $script:writes.Count
