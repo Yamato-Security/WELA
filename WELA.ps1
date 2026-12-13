@@ -515,8 +515,14 @@ function Get-WelaSaclRuleResults {
         $absent = 0
         $unreadable = 0
         $policyOff = 0
-        if ($Unavailable) { $status = 'Unknown' }
-        elseif (-not $m -or $m.Title -cne $rule.title -or $m.EventIds -ne (($rule.event_ids | Sort-Object -Unique) -join '|')) {
+        $mapped = $m -and $m.Title -ceq $rule.title -and $m.EventIds -eq (($rule.event_ids | Sort-Object -Unique) -join '|')
+        # Only explicitly reviewed non-file/registry rules retain the baseline
+        # policy result. An empty target list alone must never grant credit.
+        if ($mapped -and $m.PolicyOnly -eq 'true' -and -not ($m.Targets -or $m.Rights -or $m.AlternateEvent)) {
+            $status = 'PolicyOnly'
+            $why = $m.Limitation
+        } elseif ($Unavailable) { $status = 'Unknown' }
+        elseif (-not $mapped) {
             $status = 'Unmapped'
             $why = 'New or changed rule. Review the object and required rights.'
         } elseif ($m.AlternateEvent -eq '5145' -and $rule.event_ids -contains '5145' -and $Policies.DetailedFileShare -eq 'Success') {
@@ -580,15 +586,17 @@ function Get-WelaSaclReport {
     $map = @()
     $problem = ''
     try {
+        $map = @(Import-Csv -LiteralPath $script:SaclRulesPath -Encoding UTF8 -ErrorAction Stop)
         if ($UseCached -or -not (TestWindows)) { throw 'Cached or non-Windows audit. Live SACLs are unknown.' }
         if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell to audit both registry views.' }
-        $map = @(Import-Csv -LiteralPath $script:SaclRulesPath -Encoding UTF8 -ErrorAction Stop)
         $config = Get-Content -Raw -LiteralPath $script:SaclTargetsPath -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
         $privileges = Enable-WelaPrivilege -Privileges 'SeSecurityPrivilege'
         if (-not $privileges.SeSecurityPrivilege) { throw 'SeSecurityPrivilege is unavailable.' }
         $policies = Get-WelaSaclPolicies
         $objects = @(Get-WelaSaclObservations $config $policies)
-        $results = @(Get-WelaSaclRuleResults $Rules $objects $policies $map)
+    } catch { $problem = $_.Exception.Message }
+    try {
+        $results = @(Get-WelaSaclRuleResults $Rules $objects $policies $map -Unavailable $problem)
     } catch {
         $problem = $_.Exception.Message
         $results = @(Get-WelaSaclRuleResults -Rules $Rules -Unavailable $problem)
@@ -600,6 +608,20 @@ function Get-WelaSaclRules {
     param($Rules)
     foreach ($rule in $Rules) {
         if ($rule.channel -contains 'sec' -and $rule.event_ids -match '^(465[6-9]|466[03]|4670)$') { $rule }
+    }
+}
+
+function Test-WelaSaclRuleUsable {
+    param($Result, [bool]$PolicyEnabled)
+    if (-not $Result -or $Result.SourceStatus -in 'deprecated','unsupported') { return $false }
+    switch ($Result.SaclStatus) {
+        'PolicyOnly' { return $PolicyEnabled }
+        'Ready' { return $true }
+        'Alternative' { return $true }
+        # A limited mapping remains Partial in the report. Count the reviewed
+        # scope only when every installed target was verified.
+        'Partial' { return ($Result.Verified -gt 0 -and $Result.Unverified -eq 0) }
+        default { return $false }
     }
 }
 
@@ -685,7 +707,7 @@ function AuditLogSetting {
         foreach ($item in $report.Rules) { $byId[$item.Id] = $item }
         foreach ($rule in $saclRules) {
             $item = $byId[$rule.id]
-            $rule.applicable = $item.SaclStatus -in 'Ready','Alternative' -and $item.SourceStatus -notin 'deprecated','unsupported'
+            $rule.applicable = Test-WelaSaclRuleUsable $item $rule.applicable
             $rule | Add-Member -NotePropertyName SourceStatus -NotePropertyValue $item.SourceStatus
             $rule | Add-Member -NotePropertyName SaclStatus -NotePropertyValue $item.SaclStatus
             $rule | Add-Member -NotePropertyName SaclReason -NotePropertyValue $item.SaclReason
@@ -708,7 +730,9 @@ function AuditLogSetting {
         # verified policy can supply this rule, even when another one is on.
         $policyGuid = $_.PolicyGuid
         $usable = @($_.Rules | Where-Object {
-            $_.applicable -and (-not $byId.ContainsKey($_.id) -or $byId[$_.id].PolicyGuid -eq $policyGuid)
+            $_.applicable -and (-not $byId.ContainsKey($_.id) -or
+                ($byId[$_.id].PolicyGuid -and $byId[$_.id].PolicyGuid -eq $policyGuid) -or
+                ($byId[$_.id].SaclStatus -eq 'PolicyOnly' -and $enabledguid -contains $policyGuid))
         }).Count
         $_ | Add-Member -NotePropertyName UsableRuleCount -NotePropertyValue $usable
         $_ | Add-Member -MemberType NoteProperty -Name RuleCountByLevel -Value ""
@@ -2472,6 +2496,16 @@ function Get-WelaUserProfiles {
         $p = (Get-ItemProperty -LiteralPath $k.PSPath -Name ProfileImagePath -ErrorAction SilentlyContinue).ProfileImagePath
         if (-not $p) { continue }
         $loaded = Test-Path -LiteralPath "Microsoft.PowerShell.Core\Registry::HKEY_USERS\$sid"
+        if (-not $loaded) {
+            # ProfileList may outlive a deleted profile. Only skip confirmed
+            # missing local folders. Keep inaccessible or redirected paths
+            # unverified and never follow a junction or query a network share.
+            try {
+                if (-not (Test-WelaLocalSaclPath $p.TrimEnd('\'))) { continue }
+            } catch {
+                if ((Get-WelaSaclErrorState $_.Exception) -eq 'Absent') { continue }
+            }
+        }
         $result += [pscustomobject]@{ Sid = $sid; Path = $p; Loaded = $loaded }
     }
     $def = Join-Path $env:SystemDrive "Users\Default"

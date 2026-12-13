@@ -5,8 +5,10 @@ The `audit-settings` command checks the Windows event log audit policy settings 
 usable in that subcategory. For example, a Registry rule using event 4663 only counts under Registry,
 even though File System can also generate 4663. Category totals count each rule ID once.
 For Security object-access rules, check `SourceStatus`, `SaclStatus` and `SaclReason` in
-`UsableRules.csv` and `UnusableRules.csv`. Only verified targets or an independent event path
-count toward current coverage. Deprecated and unsupported object-access rules are excluded.
+`UsableRules.csv` and `UnusableRules.csv`. A limited mapping counts only when at least one
+installed target is verified and none are unverified. An independent event path can also supply
+coverage. For rules about other object types marked `PolicyOnly`, WELA keeps the original audit
+subcategory result. Deprecated and unsupported object-access rules are excluded.
 `-Debug` uses cached policy data and marks live SACL coverage unknown. The ideal Navigator
 layer remains a policy projection.
 
@@ -101,13 +103,18 @@ Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
 - `WELA-Sacl-Targets.csv` lists each inspected object, the required rights, the observed success and
   failure masks, and the effective success audit policy. `Missing` means an audit entry is insufficient.
   `Absent` means the object does not exist. `Offline` indicates an unloaded user hive. `Unknown` means
-  WELA could not complete the inspection. The Default template does not represent a logged-on user.
+  WELA could not complete the inspection. WELA ignores stale profile records when the local folder is
+  confirmed missing. An inaccessible folder or an unloaded profile is still reported. The Default
+  template does not represent a logged-on user.
 - `WELA-Sacl-Rules.csv` links each candidate rule to its targets, rights and limitations.
   `PolicyGuid` identifies the audit subcategory that supplied the verified access or alternative event.
   `Ready` requires success auditing in the correct subcategory and matching `Everyone` entries at the
   installed target roots. `Partial` flags a limited mapping or a mix of covered and unverified targets.
+  Check `Verified`, `Unverified` and `SaclReason`. For example, a limited autorun rule with all
+  installed roots verified counts in `UsableRules.csv`. One offline user hive prevents that credit.
+  `PolicyOnly` covers the reviewed LSASS, SCM and ISO rules that require no file or registry SACL.
   `PolicyDisabled` includes failure-only policy. `ManualReview` covers arbitrary paths and other
-  object types such as processes. `Unmapped` flags new or changed rule metadata.
+  unresolved targets. `Unmapped` flags new or changed rule metadata.
   `Alternative` identifies an independent detection path such as Security 5145.
 - WELA checks inheritance scope, including separate folder and file flags. Protected descendants,
   application versions, redirected folders, per-user policy exceptions and the actual event fields
