@@ -95,15 +95,21 @@ def main():
             print(f"Missing or stale metadata in security_rules.json {uid}")
         elif bool(old["Rights"]) != bool(old["Targets"]) or not (old["Targets"] or old["Limitation"]):
             print(f"Incomplete review {uid}")
+        elif old["PolicyOnly"] not in ("true", "false") or (
+            old["PolicyOnly"] == "true" and (old["Targets"] or old["AlternateEvent"])
+        ):
+            print(f"Invalid policy-only classification {uid}")
         else:
             continue
         issues += 1
     counts = Counter(
+        "policy" if row["PolicyOnly"] == "true" else
         "manual" if not row["Targets"] else "limited" if row["Limitation"] else "mapped"
         for row in entries
     )
     print(f"{len(current)} candidate rules, {counts['mapped']} mapped, "
-          f"{counts['limited']} limited, {counts['manual']} manual, {issues} requiring review")
+          f"{counts['limited']} limited, {counts['policy']} policy only, "
+          f"{counts['manual']} manual, {issues} requiring review")
     return int(bool(issues))
 
 

@@ -65,7 +65,7 @@ Assert ($results.Count -eq $rules.Count -and $rules.Count -ge 313) 'Every candid
 foreach ($row in $results) {
     # Newly downloaded rules are explicitly Unmapped until reviewed.
     if ($row.SaclStatus -eq 'Unmapped') { continue }
-    Assert ($row.SaclStatus -in 'Ready','Partial','ManualReview') "No stale path or insufficient mask in $($row.Id)."
+    Assert ($row.SaclStatus -in 'Ready','Partial','ManualReview','PolicyOnly') "No stale path or insufficient mask in $($row.Id)."
     Assert ($row.SaclStatus -eq 'Ready' -or $row.SaclReason) "A coverage gap has an explanation for $($row.Title)."
     Assert ($row.Unverified -eq 0) "Every reviewed root is in the catalog for $($row.Title)."
 }
@@ -103,7 +103,49 @@ Assert ($alternative.SaclStatus -eq 'Alternative') 'The independent 5145 selecti
 Assert ($alternative.PolicyGuid -eq '0CCE9244-69AE-11D9-BED3-505054503030') 'Only Detailed File Share receives credit for the 5145 branch.'
 Assert ((Get-WelaSaclRuleResults $service @() $policies @()).SaclStatus -eq 'Unmapped') 'An unreviewed rule is never presumed covered.'
 $cached = Get-WelaSaclReport $rules -UseCached
-Assert (@($cached.Rules | Where-Object SaclStatus -ne 'Unknown').Count -eq 0) 'Cached mode never inspects or credits live SACLs.'
+Assert (@($cached.Rules | Where-Object { $_.SaclStatus -notin 'Unknown','PolicyOnly' }).Count -eq 0 -and @($cached.Rules | Where-Object SaclStatus -eq PolicyOnly).Count -eq 5) 'Cached mode retains the policy distinction without inspecting or crediting live SACLs.'
+# A scope limit is different from a missing or unreadable target within that scope.
+$limited = @($results | Where-Object { $_.SaclStatus -eq 'Partial' -and $_.Verified -gt 0 -and $_.Unverified -eq 0 })
+Assert ($limited.Count -eq @($map | Where-Object { $_.Limitation -and $_.Targets }).Count) 'Every limited mapping has verified coverage in the complete fixture.'
+foreach ($row in $limited) {
+    Assert ((Test-WelaSaclRuleUsable $row $false) -eq ($row.SourceStatus -notin 'deprecated','unsupported')) "Only active, verified mappings count for $($row.Title)."
+}
+$autorun = $results | Where-Object Title -eq 'Common Autorun Keys Modification'
+Assert ((Test-WelaSaclRuleUsable $autorun $true) -and $autorun.SaclReason -match 'selected roots') 'Limited autoruns are usable and keep their scope note.'
+$incomplete = Get-WelaSaclRuleResults $service $serviceObject $policies $serviceMap
+Assert (-not (Test-WelaSaclRuleUsable $incomplete $true)) 'A verified target does not outweigh a real offline profile.'
+$policyOnly = @($results | Where-Object SaclStatus -eq PolicyOnly)
+Assert ($policyOnly.Count -eq 5) 'Only the five reviewed non-file/registry mappings defer to audit policy.'
+foreach ($row in $policyOnly) {
+    Assert ((Test-WelaSaclRuleUsable $row $true) -and -not (Test-WelaSaclRuleUsable $row $false)) "Preserve both baseline outcomes for $($row.Title)."
+}
+Assert (-not @($results | Where-Object { $_.SaclStatus -eq 'ManualReview' -and (Test-WelaSaclRuleUsable $_ $true) }).Count) 'Manual path reviews do not inherit a policy-only exemption.'
+$changed = ($rules | Where-Object id -eq $policyOnly[0].Id).PSObject.Copy()
+$changed.title = 'Stale metadata'
+Assert ((Get-WelaSaclRuleResults $changed $observed $policies $map).SaclStatus -eq 'Unmapped') 'A changed rule cannot inherit a policy-only classification.'
+
+# Simulate stale ProfileList entries with no host registry or file system reads.
+& {
+    function Get-ChildItem {
+        foreach ($n in 1..5) { [pscustomobject]@{ PSChildName = "S-1-5-21-$n"; PSPath = "$n" } }
+    }
+    function Get-ItemProperty { param($LiteralPath) [pscustomobject]@{ProfileImagePath = "C:\Profiles\$LiteralPath"} }
+    function Join-Path { 'C:\Users\Default' }
+    function Test-Path { param($LiteralPath) $LiteralPath -like '*\S-1-5-21-5' }
+    function Test-WelaLocalSaclPath {
+        param($Path)
+        if ($Path -like '*\1') { throw [IO.DirectoryNotFoundException]::new() }
+        if ($Path -like '*\2') { throw [UnauthorizedAccessException]::new() }
+        if ($Path -like '*\3') { return $false }
+        if ($Path -like '*\5') { throw [IO.FileNotFoundException]::new() }
+        return $true
+    }
+    $profiles = @(Get-WelaUserProfiles)
+    Assert ($profiles.Count -eq 3 -and $profiles.Sid -notcontains 'S-1-5-21-1' -and $profiles.Sid -notcontains 'S-1-5-21-3') 'Deleted profile directories and non-directories do not produce phantom Offline observations.'
+    Assert ($profiles.Sid -contains 'S-1-5-21-2' -and $profiles.Sid -contains 'S-1-5-21-4' -and $profiles[2].Loaded) 'Denied, offline and loaded profiles remain visible.'
+}
+
+
 function Read-WelaIisSaclAces {
     param($Target)
     if ($Target.Key -eq 'absent') { throw [ComponentModel.Win32Exception]::new(2) }

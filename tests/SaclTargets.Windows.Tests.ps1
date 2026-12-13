@@ -140,7 +140,11 @@ Assert ($baselineExit -eq 0 -and $baselineLog -match 'Audit check result saved')
 $usable = @(Import-Csv (Join-Path $repo 'UsableRules.csv') | Where-Object SaclStatus)
 $unusable = @(Import-Csv (Join-Path $repo 'UnusableRules.csv') | Where-Object SaclStatus)
 Assert (($usable.Count + $unusable.Count) -eq $ruleRows.Count) 'The two exports account for every object access rule.'
-Assert (-not @($usable | Where-Object { $_.SaclStatus -notin 'Ready','Alternative' -or $_.SourceStatus -in 'unsupported','deprecated' }).Count) 'UsableRules includes only verified, supported rules.'
+Assert (-not @($usable | Where-Object { $_.SaclStatus -notin 'Ready','Alternative','Partial','PolicyOnly' -or $_.SourceStatus -in 'unsupported','deprecated' }).Count) 'UsableRules includes only supported rules with verified scopes, independent events or policy-only requirements.'
+$limitedIds = @($ruleRows | Where-Object { $_.SaclStatus -eq 'Partial' -and [int]$_.Verified -gt 0 -and [int]$_.Unverified -eq 0 -and $_.SourceStatus -notin 'unsupported','deprecated' } | ForEach-Object Id)
+Assert ($limitedIds.Count -gt 0 -and -not @($usable | Where-Object { $_.SaclStatus -eq 'Partial' -and ($_.id -notin $limitedIds -or -not $_.SaclReason) }).Count) 'Only fully verified limited scopes count as usable and retain the reason.'
+Assert (-not @($unusable | Where-Object { $_.id -in $limitedIds }).Count) 'No fully verified active scope is excluded just for a limitation.'
+Assert (@($ruleRows | Where-Object SaclStatus -eq PolicyOnly).Count -eq 5) 'Five non-file/registry candidates keep their subcategory checks.'
 Assert (@($usable | Where-Object title -like '*Netsh*').Count -gt 0) 'Netsh is usable under the baseline.'
 Assert (@($unusable | Where-Object { $_.id -like 'd190940*' -and $_.SaclStatus -eq 'Missing' }).Count -eq 1) 'Enabling both subcategories cannot hide a missing read entry.'
 $baselineRows = @(Import-Csv (Join-Path $repo 'WELA-Audit-Result.csv'))
@@ -148,7 +152,9 @@ $sourceRules = @(Get-Content -LiteralPath (Join-Path $repo 'config/security_rule
 # A shared 4663 ID must never give Kernel Object credit for a Registry or File System rule.
 $kernel = @($baselineRows | Where-Object SubCategory -eq 'Kernel Object')
 $kernelIds = @($sourceRules | Where-Object { $_.subcategory_guids -contains '0CCE921F-69AE-11D9-BED3-505054503030' } | ForEach-Object { $_.id })
-$otherKernel = @(Import-Csv (Join-Path $repo 'UsableRules.csv') | Where-Object { -not $_.SaclStatus -and $_.id -in $kernelIds })
+$otherKernel = @(Import-Csv (Join-Path $repo 'UsableRules.csv') | Where-Object {
+    $_.id -in $kernelIds -and (-not $_.SaclStatus -or ($_.SaclStatus -eq 'PolicyOnly' -and $kernel[0].CurrentSetting -ne 'No Auditing'))
+})
 Assert ($kernel.Count -eq 1 -and [int]$kernel[0].UsableRuleCount -eq $otherKernel.Count) 'Kernel Object receives no credit for unrelated SACL rules.'
 Write-Host "Audit exports: $($usable.Count) usable, $($unusable.Count) unavailable object access rules."
 
