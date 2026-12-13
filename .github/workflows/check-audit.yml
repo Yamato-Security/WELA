@@ -51,6 +51,13 @@ jobs:
           ./WELA.ps1 configure -Baseline YamatoSecurity -Auto
         shell: powershell
 
+      - name: Check that configure audits outgoing NTLM instead of denying it(PowerShell 5.1)
+        run: |
+          $value = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0').RestrictSendingNTLMTraffic
+          if ($value -ne 1) { throw "RestrictSendingNTLMTraffic is '$value', expected 1 (Audit all)." }
+          "RestrictSendingNTLMTraffic = $value (Audit all)"
+        shell: powershell
+
       - name: Run WELA.ps1 audit-settings(PowerShell 5.1)
         run: |
           ./WELA.ps1 audit-settings -Baseline YamatoSecurity

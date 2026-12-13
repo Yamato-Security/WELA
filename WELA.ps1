@@ -12,7 +12,7 @@
     [switch]$MigrateServiceAuditing
 )
 
-$WELAVersion     = "3.0.0"
+$WELAVersion     = "3.1.0"
 $WELAReleaseName = "IIS Armageddon Release"
 
 # 実行時のカレントディレクトリに依存しないよう、すべてスクリプトの場所を基準にする
@@ -1341,6 +1341,95 @@ function Get-WelaDomainNtlmState {
     return $state
 }
 
+function Get-WelaOutgoingNtlmState {
+    # Network security: Restrict NTLM: Outgoing NTLM traffic to remote servers.
+    # RestrictSendingNTLMTraffic: not set or 0 = Allow all, 1 = Audit all, 2 = Deny all.
+    $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
+    try {
+        $raw = $null
+        if (Test-Path -LiteralPath $path -ErrorAction Stop) {
+            $raw = (Get-ItemProperty -LiteralPath $path -ErrorAction Stop).RestrictSendingNTLMTraffic
+        }
+        $value = $null
+        $description = 'Not configured (Allow all)'
+        if ($null -ne $raw) {
+            if ($raw -is [int]) { $value = $raw } else { $value = "$raw" }
+            $description = if ($value -is [int] -and $value -eq 0) { 'Allow all (0)' }
+                elseif ($value -is [int] -and $value -eq 1) { 'Audit all (1)' }
+                elseif ($value -is [int] -and $value -eq 2) { 'Deny all (2)' }
+                else { "Unrecognized value ($value)" }
+        }
+        [pscustomobject]@{ Readable = $true; Value = $value; Description = $description }
+    } catch {
+        [pscustomobject]@{ Readable = $false; Value = $null; Description = "Unreadable: $($_.Exception.Message)" }
+    }
+}
+
+function Set-WelaOutgoingNtlmAudit {
+    # Log outgoing NTLM authentication (Microsoft-Windows-NTLM/Operational 8001) without blocking it.
+    # WELA 3.0.0 and earlier wrote 2 (Deny all) here. A Deny all value may also be an intentional
+    # policy, so it is only replaced when an operator confirms it interactively.
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param ([switch]$Auto)
+    $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
+    $state = Get-WelaOutgoingNtlmState
+    Write-Host "Outgoing NTLM traffic: $($state.Description)"
+    if (-not $state.Readable) {
+        Write-Host '[ERROR] Outgoing NTLM policy was not changed because its current state could not be read.' -ForegroundColor Red
+        Write-Host ''
+        return
+    }
+    $deny = $state.Value -is [int] -and $state.Value -eq 2
+    if ($state.Value -is [int] -and $state.Value -eq 1) {
+        Write-Host '[SKIPPED] Outgoing NTLM traffic is already Audit all (1).' -ForegroundColor Yellow
+        Write-Host ''
+        return
+    }
+    if ($null -ne $state.Value -and -not $deny -and -not ($state.Value -is [int] -and $state.Value -eq 0)) {
+        Write-Host "[SKIPPED] Outgoing NTLM traffic has an unrecognized value ($($state.Value)) and was left unchanged." -ForegroundColor Yellow
+        Write-Host ''
+        return
+    }
+    if ($deny) {
+        Write-Host '[WARN] Outgoing NTLM traffic is set to Deny all (2), which blocks NTLM authentication to remote servers. WELA 3.0.0 and earlier set this value by mistake.' -ForegroundColor DarkYellow
+        if ($Auto) {
+            Write-Host "[SKIPPED] Deny all was kept. If it was not set on purpose, change it to Audit all (1): Set-ItemProperty -LiteralPath '$path' -Name RestrictSendingNTLMTraffic -Value 1 -Type DWord" -ForegroundColor Yellow
+            Write-Host ''
+            return
+        }
+    }
+    if (-not $PSCmdlet.ShouldProcess("$path\RestrictSendingNTLMTraffic", 'Set outgoing NTLM traffic to Audit all (1)')) { return }
+    if ($deny) {
+        $response = Read-Host 'Change it to Audit all (1), which logs outgoing NTLM without blocking it? (y/N)'
+        if ($response -ne 'y' -and $response -ne 'Y') {
+            Write-Host '[SKIPPED] Deny all was kept.' -ForegroundColor Yellow
+            Write-Host ''
+            return
+        }
+    } elseif (-not $Auto) {
+        $response = Read-Host "Change outgoing NTLM traffic from '$($state.Description)' to 'Audit all (1)'? (Y/n)"
+        if ($response -ne '' -and $response -ne 'Y' -and $response -ne 'y') {
+            Write-Host '[SKIPPED] Outgoing NTLM auditing.' -ForegroundColor Yellow
+            Write-Host ''
+            return
+        }
+    }
+    try {
+        if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) {
+            New-Item -Path $path -Force -ErrorAction Stop | Out-Null
+        }
+        Set-ItemProperty -LiteralPath $path -Name RestrictSendingNTLMTraffic -Value 1 -Type DWord -ErrorAction Stop
+        $after = Get-WelaOutgoingNtlmState
+        if (-not $after.Readable -or -not ($after.Value -is [int] -and $after.Value -eq 1)) {
+            throw "Read-back did not confirm Audit all (1). Observed: $($after.Description)"
+        }
+        Write-Host '[OK] Outgoing NTLM traffic: Audit all (1), registry value verified.' -ForegroundColor Green
+    } catch {
+        Write-Host "[ERROR] Outgoing NTLM auditing: $($_.Exception.Message)" -ForegroundColor Red
+    }
+    Write-Host ''
+}
+
 function Set-WelaDomainNtlmAudit {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param ([switch]$Auto)
@@ -1697,11 +1786,13 @@ function ConfigureAuditSettings {
     # NTLM認証の監査設定
     Write-Host "Configuring NTLM Audit Settings..."
     Write-Host ""
+    # AuditReceivingNTLMTraffic 2 = Enable auditing for all accounts (incoming NTLM).
     $regPaths = @(
-        @{Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; Name = "RestrictSendingNTLMTraffic"; Value = 2},
         @{Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; Name = "AuditReceivingNTLMTraffic"; Value = 2}
     )
     Set-RegistryConfig -RegPaths $regPaths -Auto:$Auto
+
+    Set-WelaOutgoingNtlmAudit -Auto:$Auto
 
     Set-WelaDomainNtlmAudit -Auto:$Auto
 

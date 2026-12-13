@@ -36,6 +36,14 @@ WindowsイベントログファイルサイズをYamatoSecurityの推奨設定�
 ## configure 
 `configure`コマンドは、推奨のWindowsイベントログ監査ポリシーとファイルサイズを設定します。
 
+送信NTLMトラフィック（`RestrictSendingNTLMTraffic`）は`1`（**すべて監査**）に設定します。リモートサーバーへのNTLM認証をブロックせずに、`Microsoft-Windows-NTLM/Operational`ログに記録します。WELA 3.0.0以前は誤ってこの値を`2`（**すべて拒否**）に設定しており、リモートサーバーへのNTLM認証がブロックされていました。すべて拒否は意図的なポリシーの場合もあるため、`configure`は既存の`2`を自動では変更しません。`-Auto`ではそのまま残して変更用のコマンドを表示し、対話モードでは変更前に確認します（既定は「いいえ」）。以前のWELAで設定した端末を監査に戻すには、次のコマンドを実行します。
+
+```powershell
+Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' -Name RestrictSendingNTLMTraffic -Value 1 -Type DWord
+```
+
+受信NTLMトラフィックの監査（`AuditReceivingNTLMTraffic`）は`2`（**すべてのアカウントについて監査を有効にする**）に設定します。
+
 #### `configure` command examples
 Yamato Securityの推奨設定を適用する（設定変更時に確認プロンプトを表示）:
 ```
