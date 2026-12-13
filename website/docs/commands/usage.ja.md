@@ -65,7 +65,7 @@ Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
 - フォルダーとファイルへの継承は個別に確認します。継承を保護した子オブジェクト、アプリケーションのバージョン、フォルダーリダイレクト、ユーザー別ポリシー、実際のイベントのフィールドなどにより検知できない場合があります。無害な操作を行い、セキュリティログに想定したイベントが記録されることを確認してください。たとえば[4657](https://learn.microsoft.com/ja-jp/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4657)では`SetValue`が重要です。サービスの読み取りを検知する[4663](https://learn.microsoft.com/ja-jp/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4663)のルールは`ReadPermissions`（`READ_CONTROL`）を必要とします。
 - 監査エントリが不足していても確認が完了すれば終了コードは0です。確認できない対象や引数の誤りがあると1になります。過去のCSVと取り違えないように画面のメッセージを確認し、パスやユーザー識別子を含むレポートは安全に管理してください。
 
-`config/audit_sacl_rules.csv`には[確認済みのHayabusaルール](https://github.com/Yamato-Security/hayabusa-rules/tree/b8fc706d838c615ce58547ca5c93f658cbd235c7)との対応を記録しています。保守担当者はPyYAMLを用意し、`python3 tools/check_sacl_rules.py /path/to/hayabusa-rules`で同じIDの検知条件の変更も確認できます。更新前に対象パス、アクセスマスク、条件を確認してください。監査するWindows端末にPythonは不要です。
+`config/audit_sacl_rules.csv`には[確認済みのHayabusaルール](https://github.com/Yamato-Security/hayabusa-rules/tree/3616c6d2f84de96136e32c019025d62f8c1ff81b)との対応を記録しています。保守担当者はPyYAMLを用意し、`python3 tools/check_sacl_rules.py /path/to/hayabusa-rules`で同じIDの検知条件の変更も確認できます。更新前に対象パス、アクセスマスク、条件を確認してください。監査するWindows端末にPythonは不要です。
 
 ## configure-sacl
 `configure-sacl`は、ファイルシステム、レジストリ、ハンドル操作の成功・失敗監査を有効にし、対象のキーとファイルに`Everyone`の監査エントリを追加します。既存の監査エントリも有効になるため、対象リスト以外のイベントが増える場合があります。
@@ -89,7 +89,9 @@ Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
 
 レジストリで`*`を展開するのは`Services\*\Parameters`、`Services\*\NetworkProvider`、`Services\*\Instances`、`Services\*\Parameters\Instances`のサービス名だけです。後者2つは[ミニフィルターの新旧の配置](https://learn.microsoft.com/ja-jp/windows-hardware/drivers/ifs/creating-an-inf-file-for-a-minifilter-driver)に対応し、ドライバーの高度の変更を監査します。`Services\null\Instance`も対象です。既存のインスタンスキーに継承可能な`SetValue`監査を設定し、その設定を確認してから従来のツリー全体の監査を解除します。存在しないサービスキーは作成しません。`SOFTWARE\Classes\*\ShellEx`の`*`は文字どおり`*`という名前のキーです。
 
-サービスの監査結果は、新規追加、設定済み、対象なし、保護対象、失敗の件数に分けて表示します。Windowsが`WdFilter\Parameters`、`WdNisSvc\Parameters`、`WdFilter\Instances`のいずれかへの書き込みを拒否した場合は、移行によって失われる継承元の監査エントリがないことを確認できた場合に限り、該当するキーを`protected`として表示し、処理を続行します。その他のサービス監査エラーが発生した場合は移行を中止し、終了コードは0以外になります。
+サービスの監査結果は、新規追加、設定済み、対象なし、保護対象、失敗の件数に分けて表示します。通常の`configure-sacl`実行時にWindowsがレジストリキーの監査設定の書き込みを拒否した場合、WELAは警告を表示し、そのキーをスキップします。`audit-sacl`で実際の監査範囲を確認してください。読み取り、バックアップ、書き込み後の検証に失敗した場合はエラーになります。
+
+`-MigrateServiceAuditing`を指定した場合、サービスキーへの書き込みを拒否されると移行を中止します。例外は`WdFilter\Parameters`、`WdNisSvc\Parameters`、`WdFilter\Instances`の3つで、親キーの旧監査エントリを削除しても継承された監査範囲が失われないことを確認できた場合に限り、移行を続行します。
 
 読み取り専用の監査では書き込みの可否をテストしません。既定のサービス監査対象のうち、上記3つのDefenderキーが読み取り可能で必要な監査エントリがなく、保護すべき継承エントリもない場合は`ProtectedScope`に分類します。これらのキーは確認済み件数に含めません。残りの対象を1件以上確認でき、設定の不足や読み取りエラーがなければ`Ready`と判定します。除外したキーは`SaclReason`で確認してください。サービスをインストールした後は、新しいサブキーも対象に含めるため`configure-sacl`を再実行してください。
 
@@ -110,7 +112,9 @@ WELAは新しい監査設定を検証してから、旧バージョンと完全�
 
 グループポリシーが変更された設定を適用したときや、ソフトウェア、プリンタードライバー、証明書をインストールしたときは、監査対象のキーの一部に書き込みが発生するため、4657イベントがまとまって記録されます。
 
-対象外: `UsrClass.dat`のユーザーごとのクラス(ユーザーごとのCOMハイジャックとshell openハイジャック)、ネットワーク共有にリダイレクトされたAppData、必須プロファイル。改ざん防止機能で保護されたDefenderのキーはスキップとして報告されます。
+ユーザーハイブのアンロードに失敗すると、WELAは1回再試行します。再試行にも失敗した場合はマウント先を表示し、残りのプロファイルとサービスの処理を続行します。既存のサービス監査エントリは保持し、終了コードは0以外になります。表示されたハイブがマウントされたままかどうか確認してください。
+
+`UsrClass.dat`のユーザーごとのクラス（COMやシェルのオープン処理のハイジャック）、ネットワーク共有にリダイレクトされたAppData、必須プロファイルは対象外です。
 
 ### `configure-sacl`の実行例
 確認プロンプトを表示してから適用する:
@@ -148,7 +152,8 @@ $id = 'WELA-SACL-20261213-090000-0123456789ab'
 - 復元対象を確認し、復元する場合は`y`を入力します。Enterだけを押すとキャンセルします。`-Auto`は確認を省略します。処理が中断して完了記録がない場合は対話形式で確認してください。
 - `-Control AuditPolicy`では、ファイルシステム、レジストリ、ハンドル操作のうち変更したサブカテゴリの成功監査・失敗監査を元に戻します。
 - `-Control Sacl`では、サービス監査の移行を含め、明示的に設定した監査エントリを元に戻します。親からの継承はWindowsが管理します。復元時には同じユーザーのオフラインハイブやDefaultハイブを一時的に読み込む場合があります。`audit-sacl`では読み込みません。
-- 復元前に選択した対象を確認し、復元済みの項目はスキップします。後から変更された設定や、確認できない対象・プロファイルがある場合は復元を中止します。監査対象リストやグループポリシーに変更がないか確認してください。影響のないグループだけを復元することもできます。
+- 復元前に選択した対象を確認し、復元済みの項目はスキップします。削除されたファイル、キー、プロファイルや現在の監査対象リストにない項目は、警告を表示してスキップします。残りの設定を復元し、バックアップは保持します。スキップした対象がまだ存在する場合は、設定時の監査対象リストを確認してから再試行してください。
+- 後から変更された設定やパスのリダイレクト、読み取りエラーがある場合は復元を中止します。表示された対象とグループポリシーの変更を確認してください。影響のないグループだけを復元することもできます。
 - **設定時に作成したレジストリキーは残します。** 後から追加されたデータを削除しないためです。ファイルの内容、レジストリ値、所有者、アクセス許可は変更しません。別コマンドの`configure`やIISの設定は復元対象外です。
 
 現在の監査ポリシーを維持したまま監査エントリのみを復元する場合は、`.\WELA.ps1 configure-sacl -Action Restore -Backup $id -Control Sacl`を実行します。

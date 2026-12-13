@@ -276,6 +276,8 @@ $mini = Join-Path $root 'fixture-codex'
 $null = New-Item -ItemType Directory -Path (Join-Path $mini 'config') -Force
 $fixtureScript = Join-Path $mini 'WELA.ps1'
 Copy-Item -LiteralPath $wela -Destination $fixtureScript
+$noCatalog = RunBackup 'missing-catalog' $fixtureScript @('-Control','Sacl','-Auto') 1
+Assert ($noCatalog -match 'audit_sacl_targets.json' -and $noCatalog -match 'WELA.ps1 update-rules' -and $noCatalog -match 'reinstall') 'Missing target catalog gives recovery steps before configuration.'
 $subKey = 'SOFTWARE\WelaSacl-' + [guid]::NewGuid().ToString('N')
 $missingKey = $subKey + '-absent'
 @{
@@ -307,9 +309,28 @@ try {
     [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($subKey)
 }
 
+. $wela help 6>$null
+# Real native stderr under Stop must reach the exit-code handler on 5.1 and 7.
+& {
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $true
+    $retry = @{ Count=0 }
+    function Start-Sleep($Milliseconds) { if ($Milliseconds -eq 500) { $retry.Count++ } }
+    $message = ''
+    try { Close-WelaSaclProfile ('WELA_' + [guid]::NewGuid().ToString('N')) }
+    catch { $message = $_.Exception.Message }
+    Assert ($retry.Count -eq 1 -and $message -match 'Could not unload hive') 'A failed native unload retries exactly once under Stop.'
+    $badHive = Join-Path $root 'bad-hive-codex'
+    $null = New-Item -ItemType Directory -Path $badHive
+    [IO.File]::WriteAllText((Join-Path $badHive 'NTUSER.DAT'), 'Not a registry hive')
+    $message = ''
+    try { $null = Open-WelaSaclProfile ([pscustomobject]@{ Sid='TestProfile'; Loaded=$false; Path=$badHive }) }
+    catch { $message = $_.Exception.Message }
+    Assert ($message -match 'Cannot load profile TestProfile' -and $ErrorActionPreference -eq 'Stop' -and $PSNativeCommandUseErrorActionPreference) 'A failed load identifies the profile and preserves the caller preferences.'
+}
+
 # The user-file code path must preserve access permissions and produce a real
 # Security 4663 for a benign read. No browser or user data is accessed.
-. $wela help 6>$null
 & {
     $null = Enable-WelaPrivilege -Privileges 'SeSecurityPrivilege'
     $probeName = 'wela-' + [guid]::NewGuid().ToString('N') + '.txt'
@@ -348,6 +369,40 @@ try {
         Get-WelaIisPrecedence | Out-String | Write-Host
     }
     Assert ($reads.Count -gt 0) 'The read probe generated Security 4663 with FILE_READ_DATA.'
+}
+
+# Remove only throwaway targets created by this test. An absent registry key
+# reaches the native SACL reader, whereas an absent file is found during expansion.
+& {
+    $configPath = Join-Path $mini 'config/audit_sacl_targets.json'
+    $keptKey = 'SOFTWARE\WelaSurviving-' + [guid]::NewGuid().ToString('N')
+    $goneKey = 'SOFTWARE\WelaRemoved-' + [guid]::NewGuid().ToString('N')
+    $goneFile = Join-Path $root 'removed-target.txt'
+    [IO.File]::WriteAllText($goneFile, 'test')
+    foreach ($k in $keptKey,$goneKey) { [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($k).Close() }
+    try {
+        @{
+            registry_existing = @(foreach ($k in $keptKey,$goneKey) { @{path="HKLM:\$k"; rights=@('SetValue'); inherit=$false} })
+            files = @(@{path=$goneFile; rights=@('ReadData'); inherit=$false})
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configPath -Encoding UTF8
+        $installed = RunBackup 'missing-targets-setup' $fixtureScript @('-Control','Sacl','-Auto')
+        $undo = @('-Action','Restore','-Backup',(BackupId $installed),'-Auto')
+        Assert ((Explicit $keptKey) -and (Explicit $goneKey)) 'Both disposable registry keys received audit entries.'
+        [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($goneKey)
+        [IO.File]::Delete($goneFile)
+        $hidden = "$configPath.test"
+        [IO.File]::Move($configPath, $hidden)
+        try {
+            $blocked = RunBackup 'restore-missing-catalog' $fixtureScript $undo 1
+            Assert ($blocked -match 'WELA.ps1 update-rules' -and (Explicit $keptKey)) 'A missing catalog blocks SACL restore with recovery steps.'
+        } finally { [IO.File]::Move($hidden, $configPath) }
+        $restored = RunBackup 'restore-missing-targets' $fixtureScript $undo
+        Assert ($restored.Contains($goneKey) -and $restored.Contains($goneFile) -and $restored -match 'Skipped 2 target') 'Both disappeared targets are reported.'
+        Assert (-not (Explicit $keptKey) -and -not (Exists $goneKey) -and -not [IO.File]::Exists($goneFile)) 'Remaining audit entries are restored without recreating anything.'
+        Assert ((RunBackup 'restore-missing-repeat' $fixtureScript $undo) -match 'Nothing to restore') 'A repeated restore with missing targets is idempotent.'
+    } finally {
+        foreach ($k in $keptKey,$goneKey) { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($k, $false) }
+    }
 }
 
 # Round-trip a file, a newly provisioned key and all policy masks. The test

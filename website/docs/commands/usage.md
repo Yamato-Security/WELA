@@ -127,7 +127,7 @@ Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
   from a previous run. Protect the reports because they contain host paths and user identifiers.
 
 The rule inventory in `config/audit_sacl_rules.csv` records the reviewed
-[Hayabusa rules snapshot](https://github.com/Yamato-Security/hayabusa-rules/tree/b8fc706d838c615ce58547ca5c93f658cbd235c7).
+[Hayabusa rules snapshot](https://github.com/Yamato-Security/hayabusa-rules/tree/3616c6d2f84de96136e32c019025d62f8c1ff81b).
 Maintainers can check for rule changes, including changed conditions under the same ID, with
 `python3 tools/check_sacl_rules.py /path/to/hayabusa-rules`. This offline check requires PyYAML.
 Review changed paths, masks and conditions manually before updating the mapping. A Windows
@@ -171,11 +171,14 @@ WELA also audits `Services\null\Instance`. It installs inheritable `SetValue` au
 instance roots and verifies those entries before retiring the old tree-wide audit. It never
 creates missing service keys. In `SOFTWARE\Classes\*\ShellEx` the asterisk is a literal key.
 
-Service summaries separate added, present, absent, protected and failed keys. Windows may deny
-writes to `WdFilter\Parameters`, `WdNisSvc\Parameters` and `WdFilter\Instances`.
-WELA reports a denied write as
-`protected` only after checking that migration cannot remove an inherited audit for that right.
-Other service errors block migration and return a nonzero exit code.
+Service summaries separate added, present, absent, protected and failed keys. During an ordinary
+`configure-sacl` run, WELA warns and skips a registry key if Windows denies the audit write.
+Run `audit-sacl` to check the resulting coverage. Read, backup and verification failures still
+count as errors.
+
+With `-MigrateServiceAuditing`, a denied service write blocks migration unless it concerns
+`WdFilter\Parameters`, `WdNisSvc\Parameters` or `WdFilter\Instances` and WELA verifies that
+removing the old parent entry would lose no inherited audit coverage.
 
 Read-only inspection never tests a write. For the default service templates,
 `ProtectedScope` lists those three known Defender paths separately when readable but missing
@@ -215,9 +218,12 @@ through, WELA attempts to restore the previous rights. Check any reported errors
 Expect bursts of 4657 events when Group Policy applies changed settings, and when software,
 printer drivers or certificates are installed. These write to some of the audited keys.
 
-Not covered: per-user classes in `UsrClass.dat` (per-user COM and shell-open hijacks),
-folder-redirected AppData on network shares, and mandatory profiles. Defender keys protected by
-Tamper Protection are reported as skipped.
+WELA retries a failed profile hive unload once. If the second attempt fails, it reports the
+mount, continues with the remaining profiles and service checks, keeps legacy service entries
+and exits with an error. Check whether the reported hive is still mounted.
+
+WELA excludes per-user classes in `UsrClass.dat` (per-user COM and shell-open hijacks),
+folder-redirected AppData on network shares and mandatory profiles.
 
 ### `configure-sacl` command examples
 Apply the targets after a confirmation prompt:
@@ -271,9 +277,12 @@ $id = 'WELA-SACL-20261213-090000-0123456789ab'
 - `-Control Sacl` restores the original explicit audit entries, including service migration
   changes. Windows manages inherited entries through the parent. WELA can temporarily load
   the same user's offline hive or the Default hive. `audit-sacl` never mounts these hives.
-- WELA checks the selected targets before restoring, skips settings already restored and stops
-  if it cannot verify a later change, a target or a profile. Review changes to the local catalog
-  or Group Policy. Restore unaffected groups separately if needed.
+- WELA checks the selected targets before restoring. It skips settings already restored and
+  reports deleted files, keys, profiles and targets no longer listed in the local catalog.
+  It restores the remaining settings and keeps the backup. If a skipped target still exists,
+  review the original catalog before retrying.
+- Conflicting changes, redirected paths and read errors block restoration. Check the reported
+  target and any changes made by Group Policy. Restore unaffected groups separately if needed.
 - **Registry keys created during configuration are kept.** Deleting one could destroy data
   added later. WELA leaves file contents, registry values, ownership and access permissions
   alone. This backup does not cover the separate `configure` command or IIS configuration.
