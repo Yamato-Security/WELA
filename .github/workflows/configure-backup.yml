@@ -22,11 +22,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Baseline plans and CLI validation
-        shell: ${{ matrix.engine }}
+      - name: Test backup and restore from Windows PowerShell 5.1 to PowerShell 7
+        if: matrix.engine == 'powershell'
+        shell: powershell
         run: |
           ./tests/ConfigureBackup.Tests.ps1
           ./tests/ConfigureBackup.Cli.Tests.ps1
-      - name: Back up and restore between Windows PowerShell 5.1 and PowerShell 7
-        shell: ${{ matrix.engine }}
-        run: ./tests/ConfigureBackup.Windows.Tests.ps1 -AllowDisposableAuditWrite
+          ./tests/ConfigureBackup.Windows.Tests.ps1 -AllowDisposableAuditWrite
+      - name: Test backup and restore from PowerShell 7 to Windows PowerShell 5.1
+        if: matrix.engine == 'pwsh'
+        shell: pwsh
+        run: |
+          ./tests/ConfigureBackup.Tests.ps1
+          ./tests/ConfigureBackup.Cli.Tests.ps1
+          ./tests/ConfigureBackup.Windows.Tests.ps1 -AllowDisposableAuditWrite
