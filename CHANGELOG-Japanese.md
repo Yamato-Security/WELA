@@ -5,10 +5,10 @@
 **改善:**
 
 - IISサーバーでNemesIIS (CVE-2026-142748)とIIS2Bleed (CVE-2026-145705)の検知に必要なログ設定を確認し、`-IisAuditAction Configure`で設定する`iis-auditing`コマンドを追加した。HayabusaのSecurity 4663ルール向けにファイルシステムとレジストリの成功監査、およびASP.NETの`AutoGenKeys`キーとWinSxSの`aspnet_webadmin`の`default.aspx`ファイルへの対象を絞った監査SACLを設定し、Kumadeの`sigma-scan`ルールが読むIIS W3Cログのフィールドとリクエストの記録を設定する。不足している設定だけを追加し、HTTPログの役割サービスがない場合とセントラルバイナリログの場合は変更せずに報告する。設定変更前にローカルバックアップを作成して検証する。`-IisAuditAction ListBackups`でIDを確認し、`-IisAuditAction Restore -IisAuditBackup <ID>`で対象の設定を復元できる。 (#513) (@YamatoSecurity)
-- `iis-auditing`で、ユーザープロファイルを読み込むアプリケーションプール(`loadUserProfile=true`)のASP.NETマシンキーも監査するようにした。これらのプールはキーをプロファイル(`HKU\<プールのSID>\Software\Microsoft\ASP.NET`)に保存し、`AutoGenKeys`を空のままにする。WELAはプロファイルを自分で読み込まず、プールのプロファイルが読み込まれていない場合は`[NOT LOADED]`と報告する。AppCmdはIISを再起動してプロファイルをアンロードするため、プールのプロファイル内の監査エントリはIISの設定より先に復元する。 (#518) (@YamatoSecurity)
 - ベースライン定義を`WELA.ps1`から`config/baselines.json`に外部化し、ベースラインの追加・変更をJSONの編集のみで行えるようにした。 (#358) (@fukusuket)
 - `Microsoft-Windows-DFSN-Server/Admin`チャネルを`audit-settings`と`audit-filesize`の確認対象に追加した。 (#358) (@fukusuket)
 - MITRE ATT&CK Navigatorのヒートマップを ATT&CK v19 に対応させ、ATT&CK側でrevokedとなった技術IDを置換先に書き換えるようにした(例: v19で`T1685`に統合された`T1562`と`T1562.001`)。Navigatorはrevokedのエントリを黙って破棄するため、従来はその分のカバレッジがヒートマップから欠落していた。 (@fukusuket)
+- `iis-auditing`で、`loadUserProfile=true`のIISアプリケーションプールが使用するプロファイル内のASP.NETマシンキーも監査対象にした。カスタムアカウントにも対応し、未読み込みと読み取りエラーを区別して表示する。プロファイル内の監査エントリはIISの再起動前に復元する。 (#518) (@YamatoSecurity)
 
 **バグ修正:**
 

@@ -99,6 +99,8 @@ $originalPrecedence = Get-WelaIisPrecedence
 Assert ($originalPrecedence.State -ne 'Unknown') 'The original precedence value is one the fixture can restore.'
 $originalBackups = @(WelaBackups)
 $targets = @(Get-WelaIisSaclTargets)
+$unavailable = @($targets | Where-Object Status)
+Assert ($unavailable.Count -eq 0) "The native fixture needs readable targets: $($unavailable.Detail -join ', ')"
 $originalSacl = @{}; $originalDacl = @{}; $originalAuditEntries = @{}
 foreach ($t in $targets) {
     $originalAuditEntries[$t.NativeName] = SaclText $t
@@ -107,7 +109,7 @@ foreach ($t in $targets) {
 }
 Save 'original.json' @{ PreinstalledIis = $installed; PreinstallModuleScope = $preModule; Masks = $originalMasks; Precedence = $originalPrecedence; Targets = $targets; Descriptors = $originalSacl; Dacls = $originalDacl; Engine = $PSVersionTable.PSVersion.ToString(); Build = [Environment]::OSVersion.Version.ToString(); Commit = $env:GITHUB_SHA }
 Assert (@($targets | Where-Object Kind -eq 'FileSystem').Count -ge 1) 'The component store holds at least one aspnet_webadmin default.aspx.'
-$autogen = @($targets | Where-Object Kind -eq 'Registry')
+$autogen = @($targets | Where-Object NativeName -like 'MACHINE\*')
 Assert (@($targets | Where-Object { $_.NativeName -eq $profileTarget -and $_.Loaded }).Count -eq 1) 'The loaded profile of a pool with loadUserProfile=true is a target.'
 # Exercise real .NET ACEs in memory without adding a conditional entry to a system object.
 $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
@@ -185,9 +187,9 @@ try {
         Start-Sleep -Seconds 3
         # @() keeps one event countable: Windows PowerShell 5.1 has no .Count on a single [pscustomobject].
         $fileEvents = @(Events 4663 $since { $files -icontains $_.ObjectName -and $_.AccessList -match '%%4416' })
-        $keyEvents = @(if ($key) { Events 4663 $since { $_.ObjectName -ieq $key -and $_.AccessList -match '%%4432|%%4435' } })
-        # Windows records the path with the case of the key names in the hive.
-        $profileEvents = @(Events 4663 $since { $_.ObjectName -ieq $profileValues -and $_.AccessList -match '%%4432|%%4435' })
+        $keyEvents = @(if ($key) { Events 4663 $since { $_.ProcessName -match '\\reg\.exe$' -and $_.ObjectName -ieq $key -and $_.AccessList -match '%%4432|%%4435' } })
+        # The inventory itself can log PowerShell reads of this key. Require the reg.exe probe.
+        $profileEvents = @(Events 4663 $since { $_.ProcessName -match '\\reg\.exe$' -and $_.ObjectName -ieq $profileValues -and $_.AccessList -match '%%4432|%%4435' })
     } while ((Get-Date) -lt $deadline -and (-not $fileEvents.Count -or ($key -and -not $keyEvents.Count) -or -not $profileEvents.Count))
     if (-not $fileEvents.Count -or ($key -and -not $keyEvents.Count) -or -not $profileEvents.Count) {
         Save 'event-diagnostics-miss.json' @{ AnyObjectAccess = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656, 4663; StartTime = $since } -MaxEvents 20 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message.Substring(0, [Math]::Min(600, $_.Message.Length)) }); Sacl = @($targets | ForEach-Object { [pscustomobject]@{ Path = $_.Display; Aces = @(Read-WelaIisSaclAces $_) } }); Auditpol = (Native 'auditpol.exe' @('/get', "/subcategory:{$fs},{$reg}", '/r')) }

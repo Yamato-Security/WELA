@@ -113,14 +113,18 @@ arguments before checking the host. Use `Audit` to preview the settings. WELA do
   `AutoGenKeys` appears only after ASP.NET has started an application pool, so run the command
   again after the first ASP.NET application has run.
 
-  An application pool with `loadUserProfile=true` (the IIS default is `false`) keeps its keys in
-  its own profile, under `HKU\<pool SID>\Software\Microsoft\ASP.NET\<version>`, and leaves its
-  `AutoGenKeys` entry empty. Custom pool accounts with a loaded profile do the same. WELA adds the
-  same audit entry to `Software\Microsoft\ASP.NET` in each loaded profile that holds ASP.NET keys.
-  IIS loads a pool's profile only while the pool runs. WELA never loads a profile itself, because
-  IIS could then fail to load it when the pool starts. If an application pool profile is not
-  loaded, WELA reports it as `[NOT LOADED]`. Request a page from that pool and run the command
-  again. An entry that WELA added stays in the profile after IIS unloads it.
+  When [`loadUserProfile`](https://learn.microsoft.com/en-us/iis/configuration/system.applicationhost/applicationpools/add/processmodel/) is enabled,
+  ASP.NET can store the key under `HKU\<account SID>\Software\Microsoft\ASP.NET\<version>`.
+  WELA reads the effective IIS pool identities, including custom and built-in service accounts.
+  It checks each SID once, even when pools share an account. An old `HKLM` key does not exclude
+  the profile. WELA checks value names such as `AutoGenKeyV4` without reading the key material.
+  If a version subkey contains a matching name, WELA audits the existing `Software\Microsoft\ASP.NET`
+  parent and its subkeys.
+
+  WELA never loads a hive. For an existing profile marked `[NOT LOADED]`, request an ASP.NET page
+  from the pool and rerun the command while the pool is active. An existing audit entry survives
+  unloading. If a pool identity or profile cannot be read, WELA reports `[UNKNOWN]` and continues
+  checking the other targets. An account without a profile yet has no profile entry to audit.
 - `W3cLogging`: through `appcmd.exe`, adds the missing fields to the site defaults (or to the
   central W3C log in central W3C mode) and to any site with its own log settings, keeps logging in
   W3C format and writes it to a file. It also sets `dontLog=false` and `selectiveLogging=LogAll` on
@@ -172,11 +176,12 @@ To restore **only Windows auditing** without stopping IIS, use the following com
 ```
 
 WELA compares the selected settings with their original and post-change values before writing.
-It skips settings already restored and refuses conflicting changes. An audit entry in an
-application pool profile can be checked and restored only while IIS has that profile loaded.
-WELA restores those entries before the IIS configuration, because AppCmd restarts IIS and the
-pool profiles unload. If a profile is not loaded, request a page from its pool and run the
-restore again. If another administrator or
+It skips settings already restored and refuses conflicting changes. A machine-only rollback
+does not inspect user profiles. To restore a profile entry, the same SID must be loaded and the
+original ASP.NET parent key must still exist. The child values may have changed or disappeared.
+If a required profile is unloaded, WELA stops before any writes. Request a page from that pool
+and try again. WELA restores profile entries first because AppCmd restarts IIS and can unload them.
+If another administrator or
 Group Policy changed a setting, review it before proceeding. You can select unaffected groups
 separately. After restoring IIS, check service health and test the sites. Run `Audit` again to see
 which logging prerequisites are now missing.
@@ -235,9 +240,11 @@ again after configuration.
 
 `Audit` and `Configure` exit with `0` when IIS is absent. Invalid arguments produce exit code `1`.
 
-Security 4663 records the key but not which value was read, and the Hayabusa rules match only
-`w3wp.exe`, `powershell.exe`, `pwsh.exe` and `reg.exe`. These settings make the events and log lines
-possible; they do not prove that a rule matched. Audit entries on WinSxS files can be replaced when
+**Interpreting `[READY]`.** WELA verifies logging prerequisites. Security 4663 identifies the key,
+without naming the value read. A profile read has an `ObjectName` such as
+`\REGISTRY\USER\<SID>\Software\Microsoft\ASP.NET\4.0.30319.0`. A Hayabusa rule that requires
+`AutoGenKey` in `ObjectName` will miss that event. Check the registry path and the process
+in the event when validating detection coverage. Audit entries on WinSxS files can be replaced when
 Windows services the .NET component, so run `iis-auditing` again after updates.
 
 `tests/IisAuditing.Tests.ps1` uses mocked audit policy, SACL and `appcmd` layers. The
@@ -247,8 +254,8 @@ with ASP.NET 4.x, removes the prerequisites, runs `Audit` and `Configure` twice,
 Security 4663 events from reading a WinSxS `default.aspx` and querying `AutoGenKeys` and the W3C log
 line for a short-name request, and exercises the public restore command before fixture cleanup.
 It also runs an application pool with `loadUserProfile=true`, checks the audit entry on the keys in
-its profile and the 4663 event from querying them, and stops the pool to check how WELA reports
-and restores a profile that is not loaded.
+its profile and the 4663 event from `reg.exe`, and confirms that WELA blocks restoration while
+the profile is unloaded. It reloads the profile through IIS before verifying rollback.
 
 #### `iis-auditing` command examples
 Check what is missing:
