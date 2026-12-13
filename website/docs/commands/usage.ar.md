@@ -33,6 +33,18 @@
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+يفحص تسجيل IIS بتنسيق W3C وتدقيق Windows دون تغيير الإعدادات.
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+يفحص تدقيق الملفات ومفاتيح السجل دون تغيير الإعدادات.
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 يضبط الأمر `configure` سياسة تدقيق سجل أحداث Windows الموصى بها وحجم الملف.
 
@@ -46,6 +58,27 @@
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+يضبط تسجيل IIS وتدقيق Windows المرتبط به.
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+يضبط نهج التدقيق وإدخالات SACL للعناصر المحددة.
+
+`.\WELA.ps1 configure-sacl`
+
+### النسخ الاحتياطي والاستعادة
+
+شغّل الأوامر بصلاحيات المسؤول. يحفظ كل أمر من أمري التكوين نسخة احتياطية محلية من الإعدادات المعنية. استخدم معرّف النسخة الاحتياطية للأمر المناسب على الجهاز نفسه. تؤدي استعادة `W3cLogging` إلى إيقاف IIS وإرجاع إعدادات IIS على مستوى الخادم بأكمله.
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### أمثلة على أمر `update-rules`

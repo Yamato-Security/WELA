@@ -33,6 +33,18 @@
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+以唯讀方式檢查 IIS W3C 記錄及 Windows 稽核設定。
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+以唯讀方式檢查檔案與登錄機碼的稽核設定。
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 `configure` 指令會設定建議的 Windows 事件日誌稽核原則與檔案大小。
 
@@ -46,6 +58,27 @@
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+設定 IIS 記錄及相關的 Windows 稽核功能。
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+設定稽核原則與指定物件的 SACL 項目。
+
+`.\WELA.ps1 configure-sacl`
+
+### 備份與還原
+
+請以系統管理員身分執行。這兩個設定命令會分別在本機備份要變更的設定。請在同一部電腦上使用對應命令的備份 ID。還原 `W3cLogging` 會停止 IIS，並還原整部伺服器的 IIS 設定。
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### `update-rules` 指令範例

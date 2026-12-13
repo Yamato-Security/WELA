@@ -33,6 +33,18 @@ Verifique o tamanho do arquivo do log de eventos do Windows com as recomendaçõ
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+Verifica o registro W3C do IIS e a auditoria do Windows em modo somente leitura.
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+Verifica a auditoria de arquivos e chaves do Registro em modo somente leitura.
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 O comando `configure` define a política de auditoria recomendada do log de eventos do Windows e o tamanho do arquivo.
 
@@ -46,6 +58,27 @@ Aplique as configurações recomendadas da Australian Signals Directorate sem pr
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+Configura os logs do IIS e a auditoria do Windows associada.
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+Configura a política de auditoria e as entradas de SACL específicas.
+
+`.\WELA.ps1 configure-sacl`
+
+### Backup e restauração
+
+Execute os comandos como administrador. Os dois comandos de configuração salvam um backup local das configurações afetadas. Use o ID do comando correspondente no mesmo computador. A restauração de `W3cLogging` interrompe o IIS e reverte a configuração do IIS em todo o servidor.
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### exemplos do comando `update-rules`

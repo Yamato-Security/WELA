@@ -1,8 +1,21 @@
 # コマンド一覧
-- `audit-settings`: Windowsイベントログ監査ポリシー設定を評価する
-- `audit-filesize`: Windowsイベントログファイルサイズを評価する
-- `configure`: 推奨のWindowsイベントログ監査ポリシーとファイズサイズを設定する
-- `sacl-auditing`: ポリシーとオブジェクトごとの監査エントリを読み取り、ルール別の監査状況を確認する
-- `configure-sacl`: 検知ルールが監視するレジストリキーとファイルに監査エントリ(SACL)を追加する
-- `iis-auditing`: IISサーバーでNemesIISとIIS2Bleedの検知に必要なログ設定を確認・設定する。ローカルバックアップから元の設定に復元することもできる。
-- `update-rules`: WELAのSigmaルール設定ファイルを更新する
+
+## 読み取り専用の確認
+
+| コマンド | 確認対象 |
+| --- | --- |
+| [`audit-filesize`](usage.ja.md#audit-filesize) | Windowsイベントログのサイズ |
+| [`audit-iis`](usage.ja.md#audit-iis) | IISのW3Cログ、監査ポリシー、ASP.NETの監査エントリ |
+| [`audit-sacl`](usage.ja.md#audit-sacl) | ファイルとレジストリの監査状況。対象別・ルール別のCSV出力にも対応 |
+| [`audit-settings`](usage.ja.md#audit-settings) | Windowsのログ設定とベースラインの差異 |
+
+## 設定変更とメンテナンス
+
+| コマンド | 変更対象 |
+| --- | --- |
+| [`configure`](usage.ja.md#configure) | Windowsの推奨ログ設定とログサイズ |
+| [`configure-iis`](usage.ja.md#configure-iis) | IISのリクエストログと関連するWindowsの監査設定 |
+| [`configure-sacl`](usage.ja.md#configure-sacl) | オブジェクトアクセスの監査ポリシーと、対象ファイル・レジストリキーの監査エントリ |
+| [`update-rules`](usage.ja.md#update-rules) | WELAのローカルルール設定ファイル |
+
+`configure-iis`と`configure-sacl`では、バックアップを個別に管理します。設定を変更した端末で、各コマンドに`-Action ListBackups`を付けてIDを確認し、`-Action Restore -Backup <ID>`で復元します。各コマンドのオプションは`-Help`で確認できます。

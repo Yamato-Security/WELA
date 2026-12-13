@@ -33,6 +33,18 @@ Yamato Security의 권장 설정으로 Windows 이벤트 로그 파일 크기를
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+설정을 변경하지 않고 IIS W3C 로깅과 Windows 감사를 확인합니다.
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+설정을 변경하지 않고 파일 및 레지스트리 키의 감사를 확인합니다.
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 `configure` 명령어는 권장되는 Windows 이벤트 로그 감사 정책과 파일 크기를 설정합니다.
 
@@ -46,6 +58,27 @@ Australian Signals Directorate의 권장 설정을 확인 프롬프트 없이 �
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+IIS 로깅과 관련 Windows 감사를 설정합니다.
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+감사 정책과 대상 개체의 SACL 항목을 설정합니다.
+
+`.\WELA.ps1 configure-sacl`
+
+### 백업 및 복원
+
+관리자 권한으로 실행하세요. 두 설정 명령은 변경할 설정을 각각 로컬에 백업합니다. 같은 컴퓨터에서 해당 명령의 백업 ID를 사용하세요. `W3cLogging`을 복원하면 IIS가 중지되고 서버 전체의 IIS 구성이 이전 상태로 돌아갑니다.
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### `update-rules` 명령어 예시

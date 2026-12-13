@@ -33,6 +33,18 @@
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+Перевіряє журналювання W3C в IIS і аудит Windows без зміни налаштувань.
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+Перевіряє аудит файлів і розділів реєстру без зміни налаштувань.
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 Команда `configure` встановлює рекомендовану політику аудиту журналу подій Windows та розмір файлу.
 
@@ -46,6 +58,27 @@
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+Налаштовує журналювання IIS і відповідний аудит Windows.
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+Налаштовує політику аудиту та вибрані записи SACL.
+
+`.\WELA.ps1 configure-sacl`
+
+### Резервне копіювання та відновлення
+
+Запускайте команди від імені адміністратора. Обидві команди налаштування локально зберігають резервні копії відповідних параметрів. Використовуйте ідентифікатор потрібної команди на тому самому комп’ютері. Відновлення `W3cLogging` зупиняє IIS і повертає попередню конфігурацію IIS для всього сервера.
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### приклади команди `update-rules`

@@ -83,7 +83,7 @@ Apply Australian Signals Directorate's recommended settings without confirmation
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
 
-## sacl-auditing
+## audit-sacl
 
 Use this command **before and after configuration**. A system access control list (SACL) identifies
 which operations on a particular object should be audited. Turning on Registry auditing alone
@@ -94,8 +94,8 @@ The second also writes two CSV reports in the WELA directory. Neither changes au
 SACLs, reads browser file contents or mounts offline user hives.
 
 ```powershell
-.\WELA.ps1 sacl-auditing
-.\WELA.ps1 sacl-auditing -OutType csv
+.\WELA.ps1 audit-sacl
+.\WELA.ps1 audit-sacl -OutType csv
 Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
     Select-Object Title, SaclStatus, SaclReason
 ```
@@ -203,7 +203,7 @@ then run the following in an elevated PowerShell session.
 
 ```powershell
 .\WELA.ps1 configure-sacl -MigrateServiceAuditing
-.\WELA.ps1 sacl-auditing -OutType csv
+.\WELA.ps1 audit-sacl -OutType csv
 ```
 
 WELA checks the narrower entries before removing either legacy entry. It replaces only exact
@@ -235,15 +235,59 @@ profile and privacy settings, user shell folders, and reads of existing browser 
 Teams files. WELA does not read their contents. Check Security log growth and retention
 before wider rollout. The switch is additive. Omitting it later **does not remove** existing
 entries. Recheck after installing software, adding a user, or replacing a monitored file.
-Run `iis-auditing` separately to configure the dynamic ASP.NET and WinSxS targets.
+Run `configure-iis` separately to configure the dynamic ASP.NET and WinSxS targets.
 
 ```powershell
 .\WELA.ps1 configure-sacl -IncludeNoisy
-.\WELA.ps1 sacl-auditing -OutType csv
+.\WELA.ps1 audit-sacl -OutType csv
 ```
 
-## iis-auditing
-The `iis-auditing` command checks, and optionally configures, the logging that the detections for
+### Back up and restore file and registry auditing
+
+Run `audit-sacl` before making changes. In an elevated 64-bit PowerShell session, `configure-sacl`
+prompts before applying both groups. Use `-Control AuditPolicy` to configure only the three
+audit subcategories, or `-Control Sacl` to apply only the object entries. `-IncludeNoisy` and
+`-MigrateServiceAuditing` apply only when configuring the `Sacl` group.
+
+Before each write, WELA saves and verifies the original setting under the same local backup ID,
+including when you use `-Auto`. If a backup write fails, WELA stops further changes. Keep the
+`.backup` file in `%ProgramData%\WELA-SaclAuditing`. WELA uses machine-scoped DPAPI and limits
+directory access to Administrators and SYSTEM. Keep the target catalog used for the run as well.
+The read-only check, listing backups and cancelling configuration create no backups.
+
+List the IDs on the original computer and replace the example with the ID printed during configuration.
+
+```powershell
+.\WELA.ps1 configure-sacl -Action ListBackups
+$id = 'WELA-SACL-20261213-090000-0123456789ab'
+.\WELA.ps1 configure-sacl -Action Restore -Backup $id
+.\WELA.ps1 audit-sacl -OutType csv
+```
+
+- Review the listed changes. Press Enter to cancel or type `y` to restore. `-Auto` skips
+  confirmation. An interrupted run without a final receipt requires interactive review.
+- `-Control AuditPolicy` restores the original success and failure bits for File System,
+  Registry and Handle Manipulation where changed. It leaves other subcategories alone.
+- `-Control Sacl` restores the original explicit audit entries, including service migration
+  changes. Windows manages inherited entries through the parent. WELA can temporarily load
+  the same user's offline hive or the Default hive. `audit-sacl` never mounts these hives.
+- WELA checks the selected targets before restoring, skips settings already restored and stops
+  if it cannot verify a later change, a target or a profile. Review changes to the local catalog
+  or Group Policy. Restore unaffected groups separately if needed.
+- **Registry keys created during configuration are kept.** Deleting one could destroy data
+  added later. WELA leaves file contents, registry values, ownership and access permissions
+  alone. This backup does not cover the separate `configure` command or IIS configuration.
+
+For example, to restore the audit entries while keeping the current Windows audit policy, run
+`.\WELA.ps1 configure-sacl -Action Restore -Backup $id -Control Sacl`.
+
+## audit-iis
+
+```powershell
+.\WELA.ps1 audit-iis
+```
+
+Use `audit-iis` to check the logging that the detections for
 **NemesIIS (CVE-2026-142748)** and **IIS2Bleed (CVE-2026-145705)** need on an IIS server, as well as
 Kumade's log checks for the **IIS access bypass (CVE-2026-105519)**. The rule sets read different logs:
 
@@ -257,16 +301,20 @@ Kumade's log checks for the **IIS access bypass (CVE-2026-105519)**. The rule se
 
 In **Central W3C** mode, WELA also requires `SiteName` (`s-sitename`) for both correlation checks. It keeps requests to different sites in the same log separate. Per-site logs already identify the site by its `W3SVC<n>` folder. WELA includes `cs-method` in both modes for investigating suspicious requests.
 
-Run WELA as an administrator. The default action, `Audit`, is read-only. It reports each setting
+Run WELA as an administrator. `audit-iis` is read-only. It reports each setting
 and explains which prerequisites are missing for each rule. If the IIS web service (`W3SVC`) is
-absent, `Audit` and `Configure` report `[N/A]` and leave the system-wide audit policy unchanged. A stopped
+absent, `audit-iis` and `configure-iis` report `[N/A]` and leave the system-wide audit policy unchanged. A stopped
 service still counts as installed. If IIS is installed but `appcmd.exe` is unavailable, WELA
 reports `[UNKNOWN]` and stops before changing any settings.
 
-`-IisAuditAction Configure` lists the planned changes and asks for confirmation unless you pass
-`-Auto`. Omitting `-IisAuditControl` selects all three groups. To limit the changes, specify one or
-more names, for example `-IisAuditControl AuditPolicy,Sacl`. WELA rejects empty names and unknown
-arguments before checking the host. Use `Audit` to preview the settings. WELA does not support `-WhatIf`.
+## configure-iis
+
+Existing IIS backup IDs still work on the same server. IIS and `configure-sacl` backup IDs are separate.
+
+`configure-iis` lists the planned changes and asks for confirmation unless you pass
+`-Auto`. Omitting `-Control` selects all three groups. To limit the changes, specify one or
+more names, for example `-Control AuditPolicy,Sacl`. WELA rejects empty names and unknown
+arguments before checking the host. Use `audit-iis` to preview the settings. WELA does not support `-WhatIf`.
 
 - `AuditPolicy`: sets `SCENoApplyLegacyAuditPolicy=1`, so that legacy category audit policy cannot
   override subcategory policy, then enables **success** auditing for *File System* and *Registry*.
@@ -304,8 +352,8 @@ arguments before checking the host. Use `Audit` to preview the settings. WELA do
 
 ### Before applying changes
 
-Start with `Audit` to see the effective settings for each application. For a one-off check, launch
-an elevated PowerShell process with `powershell.exe -NoProfile -File .\WELA.ps1 iis-auditing`.
+Start with `audit-iis` to see the effective settings for each application. For a one-off check, launch
+an elevated PowerShell process with `powershell.exe -NoProfile -File .\WELA.ps1 audit-iis`.
 This keeps the privilege WELA enables to read audit entries scoped to that process.
 
 - Check your Group Policy baseline and Security log capacity. Changing audit precedence affects
@@ -319,8 +367,8 @@ This keeps the privilege WELA enables to read audit entries scoped to that proce
 
 ### Backup and restore
 
-After confirmation, `Configure` saves the original settings **before the first change**, including
-when you use `-Auto`. It stops if the backup cannot be verified. `Audit`, a cancelled plan and
+After confirmation, `configure-iis` saves the original settings **before the first change**, including
+when you use `-Auto`. It stops if the backup cannot be verified. `audit-iis`, a cancelled plan and
 a run with no pending changes do not create backups. Write down the backup ID and the restore
 command WELA prints. Backups are local to the server.
 
@@ -334,16 +382,16 @@ From elevated 64-bit PowerShell on the original server, list the IDs and choose 
 the run you want to undo. Replace the example ID with that exact value.
 
 ```powershell
-.\WELA.ps1 iis-auditing -IisAuditAction ListBackups
+.\WELA.ps1 configure-iis -Action ListBackups
 $id = 'WELA-20261213-090000-0123456789ab'
-.\WELA.ps1 iis-auditing -IisAuditAction Restore -IisAuditBackup $id
+.\WELA.ps1 configure-iis -Action Restore -Backup $id
 ```
 
 Review the list before typing `y`. Pressing Enter cancels the restore. `-Auto` skips the prompt.
 To restore **only Windows auditing** without stopping IIS, use the following command instead.
 
 ```powershell
-.\WELA.ps1 iis-auditing -IisAuditAction Restore -IisAuditBackup $id -IisAuditControl AuditPolicy,Sacl
+.\WELA.ps1 configure-iis -Action Restore -Backup $id -Control AuditPolicy,Sacl
 ```
 
 WELA compares the selected settings with their original and post-change values before writing.
@@ -354,7 +402,7 @@ If a required profile is unloaded, WELA stops before any writes. Request a page 
 and try again. WELA restores profile entries first because AppCmd restarts IIS and can unload them.
 If another administrator or
 Group Policy changed a setting, review it before proceeding. You can select unaffected groups
-separately. After restoring IIS, check service health and test the sites. Run `Audit` again to see
+separately. After restoring IIS, check service health and test the sites. Run `audit-iis` again to see
 which logging prerequisites are now missing.
 
 **Recovery limits.** This is a settings backup. It does not include website content, event logs or
@@ -371,7 +419,7 @@ IIS settings changed. Retain both locations until you have verified the deployme
 
 ### Application checks and results
 
-`Configure` groups the affected applications in the preview. Even when application settings are
+`configure-iis` groups the affected applications in the preview. Even when application settings are
 the only pending work, WELA asks for confirmation unless you specify `-Auto`. It rechecks each
 affected application after any parent changes and names individual failures. For example, a
 server with 25 affected applications might produce this summary.
@@ -404,12 +452,12 @@ again after configuration.
 
 | Action | Exit code `0` | Exit code `1` |
 | --- | --- | --- |
-| `Audit` | The check completed. Ordinary `[MISSING]` settings are findings to review. | A setting was blocked, unknown or unreadable. |
-| `Configure` | The selected groups passed verification, no changes were required, or the user declined. | A selected group was blocked, failed or remained incomplete. |
-| `ListBackups` | WELA listed the local backup IDs. | The backup directory was unavailable or unsafe. |
-| `Restore` | The selected settings were restored, already matched the originals, or the user declined. | Backup validation, a state check or a restore operation failed. |
+| `audit-iis` | The check completed. Ordinary `[MISSING]` settings are findings to review. | A setting was blocked, unknown or unreadable. |
+| `configure-iis` | The selected groups passed verification, no changes were required, or the user declined. | A selected group was blocked, failed or remained incomplete. |
+| `configure-iis -Action ListBackups` | WELA listed the local backup IDs. | The backup directory was unavailable or unsafe. |
+| `configure-iis -Action Restore` | The selected settings were restored, already matched the originals, or the user declined. | Backup validation, a state check or a restore operation failed. |
 
-`Audit` and `Configure` exit with `0` when IIS is absent. Invalid arguments produce exit code `1`.
+`audit-iis` and `configure-iis` exit with `0` when IIS is absent. Invalid arguments produce exit code `1`.
 
 **Interpreting `[READY]`.** WELA verifies logging prerequisites. To validate a registry read,
 check Security 4663 for `ObjectType` = `Key` and `AccessList` containing `%%4432` (query value)
@@ -418,32 +466,32 @@ A profile read has an `ObjectName` such as
 `\REGISTRY\USER\<SID>\Software\Microsoft\ASP.NET\4.0.30319.0`. A Hayabusa rule that requires
 `AutoGenKey` in `ObjectName` will miss that event. Check the registry path and the process
 in the event when validating detection coverage. Audit entries on WinSxS files can be replaced when
-Windows services the .NET component, so run `iis-auditing` again after updates.
+Windows services the .NET component, so run `audit-iis` again after updates.
 
 `tests/IisAuditing.Tests.ps1` uses mocked audit policy, SACL and `appcmd` layers. The
-`iis-auditing` workflow also runs `tests/IisAuditing.Windows.Tests.ps1` on disposable Windows
+`IIS exploit detection auditing` workflow also runs `tests/IisAuditing.Windows.Tests.ps1` on disposable Windows
 Server 2022 and 2025 runners under Windows PowerShell 5.1 and PowerShell 7. That test installs IIS
-with ASP.NET 4.x, removes the prerequisites, runs `Audit` and `Configure` twice, collects the
+with ASP.NET 4.x, removes the prerequisites, runs `audit-iis` and `configure-iis` twice, collects the
 Security 4663 events from reading a WinSxS `default.aspx` and querying `AutoGenKeys` and the W3C log
 line for a short-name request, and exercises the public restore command before fixture cleanup.
 It also runs an application pool with `loadUserProfile=true`, checks the audit entry on the keys in
 its profile and the 4663 event from `reg.exe`, and confirms that WELA blocks restoration while
 the profile is unloaded. It reloads the profile through IIS before verifying rollback.
 
-#### `iis-auditing` command examples
+#### IIS command examples
 Check what is missing:
 ```
-./WELA.ps1 iis-auditing
+./WELA.ps1 audit-iis
 ```
 
 Configure everything, with a confirmation prompt:
 ```
-./WELA.ps1 iis-auditing -IisAuditAction Configure
+./WELA.ps1 configure-iis
 ```
 
 Configure only the IIS W3C logging, without a prompt:
 ```
-./WELA.ps1 iis-auditing -IisAuditAction Configure -IisAuditControl W3cLogging -Auto
+./WELA.ps1 configure-iis -Control W3cLogging -Auto
 ```
 
 ## update-rules

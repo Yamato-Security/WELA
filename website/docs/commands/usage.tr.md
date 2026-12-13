@@ -33,6 +33,18 @@ Windows olay günlüğü dosya boyutunu Yamato Security'nin önerileriyle kontro
 ./WELA.ps1 audit-filesize -Baseline YamatoSecurity
 ```
 
+## audit-iis
+
+IIS W3C günlük kaydını ve Windows denetimini ayarları değiştirmeden kontrol eder.
+
+`.\WELA.ps1 audit-iis`
+
+## audit-sacl
+
+Dosya ve kayıt defteri anahtarlarının denetimini ayarları değiştirmeden kontrol eder.
+
+`.\WELA.ps1 audit-sacl -OutType csv`
+
 ## configure
 `configure` komutu, önerilen Windows olay günlüğü denetim ilkesini ve dosya boyutunu ayarlar.
 
@@ -46,6 +58,27 @@ Australian Signals Directorate'in önerilen ayarlarını onay istemi olmadan uyg
 ```
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
+
+## configure-iis
+
+IIS günlük kaydını ve ilgili Windows denetimini yapılandırır.
+
+`.\WELA.ps1 configure-iis`
+
+## configure-sacl
+
+Denetim ilkesini ve hedeflenen SACL girdilerini yapılandırır.
+
+`.\WELA.ps1 configure-sacl`
+
+### Yedekleme ve geri yükleme
+
+Komutları yönetici olarak çalıştırın. Her iki yapılandırma komutu da etkilenen ayarları yerel olarak yedekler. Aynı bilgisayarda ilgili komutun yedek kimliğini kullanın. `W3cLogging` geri yüklendiğinde IIS durur ve sunucu genelindeki IIS yapılandırması eski haline döner.
+
+- `.\WELA.ps1 configure-iis -Action ListBackups`
+- `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
+- `.\WELA.ps1 configure-sacl -Action ListBackups`
+- `.\WELA.ps1 configure-sacl -Action Restore -Backup <ID>`
 
 ## update-rules
 #### `update-rules` komut örnekleri
