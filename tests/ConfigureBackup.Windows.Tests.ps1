@@ -43,6 +43,10 @@ function Get-FixtureKey {
 }
 
 $original = Capture-Settings
+if (-not (Get-WelaBackupDirectory -Baseline -AllowMissing)) {
+    Assert ((Run-Config $current @('-Action','ListBackups')) -match 'No configure backups found') 'Listing an empty store is allowed.'
+    Assert (-not (Get-WelaBackupDirectory -Baseline -AllowMissing)) 'Listing does not create the store.'
+}
 $first = Backup-ID (Run-Config $current @('-Action','Backup'))
 Assert-Same $original
 Assert ($original.Count -ge 65) "Unexpected number of installed settings: $($original.Count)."
@@ -87,6 +91,13 @@ foreach ($row in $automaticPlan.Items) {
     Assert ($before[$row.Key] -ceq $row.Before -and $after[$row.Key] -ceq $row.After) "Recorded change for $($row.Key)."
 }
 $restore = @('-Action','Restore','-Backup',$automatic,'-Auto')
+$receiptPath = Join-Path $store "$automatic.after"
+[IO.File]::Move($receiptPath,"$receiptPath.hidden")
+try {
+    Assert ((Run-Config $other $restore 1) -match 'interactive review') 'An interrupted automatic restore cannot guess which writes occurred.'
+    Assert ((Run-Config $other @('-Action','ListBackups')).Contains("$automatic (Configure, interrupted")) 'Interrupted backup is visible in the list.'
+    Assert-Same $after
+} finally { [IO.File]::Move("$receiptPath.hidden",$receiptPath) }
 $path = Join-Path $store "$automatic.before"
 $bytes = [IO.File]::ReadAllBytes($path)
 try {

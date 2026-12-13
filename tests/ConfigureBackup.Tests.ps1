@@ -64,6 +64,54 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
 }
 
 & {
+    # Re-check roles immediately before a registry write. No Windows
+    # service, domain, CA or registry is accessed by these fixtures.
+    $ca = New-WelaBaselineRegistryTarget 'SYSTEM\WelaTest\CA' AuditFilter 'DWord:127' ADCS
+    $dc = New-WelaBaselineRegistryTarget 'SYSTEM\WelaTest\Netlogon' AuditNTLMInDomain 'DWord:7'
+    $ldap = New-WelaBaselineRegistryTarget 'SYSTEM\WelaTest\NTDS' '15 Field Engineering' 'DWord:5'
+    $role = @{ Active=$ca.Path; Status='Running'; Restarts=0; StopOnRestart=$false; IsDC=$true; Readable=$true; Writes=@() }
+    function Get-WelaBaselineCA { $role.Active }
+    function Get-Service($Name) {
+        if ($Name -ne 'CertSvc') { throw 'Unexpected service query' }
+        @{ Status=$role.Status }
+    }
+    function Restart-Service($Name) {
+        if ($Name -ne 'CertSvc') { throw 'Unexpected restart' }
+        $role.Restarts++
+        if ($role.StopOnRestart) { $role.Status = 'Stopped' }
+    }
+    function Write-WelaBaselineRegistryValue($Target,$Value) { $role.Writes += "$($Target.Name)=$Value" }
+    function Get-WelaDomainNtlmState { @{ Applicable=$role.IsDC; Readable=$role.Readable } }
+    function Test-Path { $role.IsDC }
+    Set-WelaBaselineValue $ca 'DWord:127'
+    Assert ($role.Restarts -eq 1 -and $role.Writes[0] -eq 'AuditFilter=DWord:127') 'Restart a running CA after changing its filter.'
+    $role.Status = 'Stopped'
+    Set-WelaBaselineValue $ca 'Absent'
+    Assert ($role.Restarts -eq 1 -and $role.Writes[1] -eq 'AuditFilter=Absent') 'Restoring a stopped CA must not start it.'
+    $role.Status = 'StartPending'
+    Refused { Set-WelaBaselineValue $ca 'DWord:1' } 'stabilizes'
+    $role.Status = 'Running'
+    $role.Active = 'SYSTEM\WelaTest\Other'
+    Refused { Set-WelaBaselineValue $ca 'DWord:1' } 'active CA changed'
+    $role.Active = $null
+    Refused { Set-WelaBaselineValue $ca 'DWord:1' } 'active CA changed'
+    Assert ($role.Restarts -eq 1 -and $role.Writes.Count -eq 2) 'Do not write or restart a missing, replaced or transitioning CA.'
+    $role.Active = $ca.Path
+    $role.StopOnRestart = $true
+    Refused { Set-WelaBaselineValue $ca 'DWord:3' } 'did not restart'
+    Set-WelaBaselineValue $dc 'DWord:2'
+    Set-WelaBaselineValue $ldap 'Absent'
+    Assert ($role.Writes[3] -ceq 'AuditNTLMInDomain=DWord:2' -and $role.Writes[4] -ceq '15 Field Engineering=Absent') 'Restore the confirmed domain settings exactly.'
+    $role.Readable = $false
+    Refused { Set-WelaBaselineValue $dc 'DWord:2' } 'Cannot confirm domain controller'
+    $role.IsDC = $false
+    $role.Readable = $true
+    Refused { Set-WelaBaselineValue $dc 'Absent' } 'Cannot confirm domain controller'
+    Refused { Set-WelaBaselineValue $ldap 'Absent' } 'NTDS is no longer present'
+    Assert ($role.Writes.Count -eq 5) 'No writes to inaccessible or retired domain settings.'
+}
+
+& {
     # An ordinary child process is portable and cannot access audit settings.
     $engine = (Get-Process -Id $PID).Path
     function Get-Command { $engine }
@@ -83,7 +131,10 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
     $audit = @(Get-WelaBaselineAuditTargets)[0]
     $ca = New-WelaBaselineRegistryTarget 'SYSTEM\WelaTest\CA' AuditFilter 'DWord:127' ADCS
     $targets = @($size, $flag, $reg, $audit, $ca)
-    function Get-WelaBaselineTargets($Control) { $targets | Where-Object { $Control -contains $_.Group } }
+    function Get-WelaBaselineTargets($Control) {
+        if ($state.BlockCA -and $Control -contains 'ADCS') { throw 'Cannot query unavailable CA' }
+        $targets | Where-Object { $Control -contains $_.Group }
+    }
     function Get-WelaBaselineValue($Target) { $state.Settings[$Target.Key] }
     function Set-WelaBaselineValue($Target,$Value) {
         if (-not $disk.ContainsKey("$($state.Last).before")) { throw 'Missing original' }
@@ -107,7 +158,7 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
     }
     function Reset-HostFixture {
         $state.Settings = @{ $size.Key='2097152'; $flag.Key='False'; $reg.Key='Absent'; $audit.Key='2'; $ca.Key='DWord:0' }
-        $state.Writes=@(); $state.Saves=0; $state.FailSave=''; $state.FailWrite=''; $state.Silent=''; $state.Mutate=$false; $state.Reply=''
+        $state.Writes=@(); $state.Saves=0; $state.FailSave=''; $state.FailWrite=''; $state.Silent=''; $state.Mutate=$false; $state.Reply=''; $state.BlockCA=$false
     }
     Reset-HostFixture
     ConfigureAuditSettings -Action Backup 6>$null
@@ -141,6 +192,13 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
     ConfigureAuditSettings Restore $snapshot -Auto 6>$null
     Assert ($state.Saves -eq $saves) 'Repeating a restore creates no backup.'
     Reset-HostFixture
+    ConfigureAuditSettings -Control ADCS -Auto 6>$null
+    $only = $state.Last
+    Assert ($state.Writes.Count -eq 1 -and $state.Writes[0] -ceq $ca.Key) 'Exactly one setting for the active CA.'
+    Refused { ConfigureAuditSettings Restore $only -Control Registry -Auto } 'no settings'
+    ConfigureAuditSettings Restore $only -Auto 6>$null
+    Assert ($state.Writes.Count -eq 2 -and $state.Settings[$ca.Key] -ceq 'DWord:0') 'A single-item plan and receipt survive serialization.'
+    Reset-HostFixture
     $state.Settings[$size.Key]='2147483648'
     $state.Settings[$flag.Key]=$null
     ConfigureAuditSettings -Control EventLogs -Auto 6>$null
@@ -156,6 +214,9 @@ function Refused([scriptblock]$Run, [string]$Pattern) {
     Assert ($state.Writes.Count -eq 3) 'A failed write stops later changes.'
     $state.FailWrite=''
     $state.Settings[$audit.Key]='3'
+    $state.BlockCA=$true
+    ConfigureAuditSettings Restore $partial -Control ADCS -Auto 6>$null
+    Assert ($state.Writes.Count -eq 3 -and $state.Last -ceq $partial) 'An unattempted group needs neither a role lookup nor a restore.'
     ConfigureAuditSettings Restore $partial -Auto 6>$null
     Assert ($state.Settings[$audit.Key] -eq '3' -and $state.Settings[$flag.Key] -eq 'False') 'Unattempted changes are excluded even when another writer set the same value.'
     Reset-HostFixture

@@ -1482,6 +1482,13 @@ function Get-WelaBaselineCA {
     finally { $key.Dispose() }
     if ($null -eq $name) { return }
     if ($name -isnot [string] -or $name -match '[\\/\x00-\x1f]' -or $name -in '','.','..') { throw 'Invalid active CA name.' }
+    # A removed CA can leave registry entries behind. Do not include stale
+    # keys in the plan or discover a missing service after unrelated writes.
+    try { $null = Get-Service -Name CertSvc -ErrorAction Stop }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName,*') { return }
+        throw
+    }
     $ca = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("$path\$name")
     if (-not $ca) { throw 'The active CA configuration is unavailable.' }
     $ca.Dispose()
@@ -1615,6 +1622,15 @@ function Set-WelaBaselineRegistry {
     if ($Target.Name -eq '15 Field Engineering' -and -not (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' -ErrorAction Stop)) {
         throw 'NTDS is no longer present.'
     }
+    Write-WelaBaselineRegistryValue $Target $Value
+    if ($Target.Group -eq 'ADCS' -and $status -eq 'Running') {
+        Restart-Service -Name CertSvc -ErrorAction Stop
+        if ((Get-Service -Name CertSvc -ErrorAction Stop).Status -ne 'Running') { throw 'Certificate Services did not restart.' }
+    }
+}
+
+function Write-WelaBaselineRegistryValue {
+    param($Target, $Value)
     # RegistryKey operations treat the ModuleNames value named '*' literally.
     # Never delete a key: an administrator may have added other values since.
     $base = [Microsoft.Win32.Registry]::LocalMachine
@@ -1629,10 +1645,6 @@ function Set-WelaBaselineRegistry {
         $key = $base.CreateSubKey($Target.Path)
         try { $key.SetValue($Target.Name, $data, [Microsoft.Win32.RegistryValueKind]$kind) }
         finally { $key.Dispose() }
-    }
-    if ($Target.Group -eq 'ADCS' -and $status -eq 'Running') {
-        Restart-Service -Name CertSvc -ErrorAction Stop
-        if ((Get-Service -Name CertSvc -ErrorAction Stop).Status -ne 'Running') { throw 'Certificate Services did not restart.' }
     }
 }
 
@@ -1722,6 +1734,12 @@ function Get-WelaBaselineRestorePlan {
     }
     $rows = @($saved.Items | Where-Object { $Control -contains $_.Group })
     if (-not $rows.Count) { throw 'This backup contains no settings for the selected controls.' }
+    # Do not query roles that a failed run never reached. They might have
+    # been removed or become unreadable since the interrupted configuration.
+    if ($receipt) {
+        $rows = @($rows | Where-Object { $receipt.Started -ccontains $_.Key })
+        if (-not $rows.Count) { return }
+    }
     $catalog = @{}
     foreach ($target in (Get-WelaBaselineTargets $rows.Group)) { $catalog[$target.Key] = $target }
     $seen = @{}
@@ -1729,7 +1747,6 @@ function Get-WelaBaselineRestorePlan {
     foreach ($row in $rows) {
         if ($row.Key -isnot [string] -or $seen.ContainsKey($row.Key)) { throw 'Invalid or duplicate backup setting.' }
         $seen[$row.Key] = $true
-        if ($receipt -and $receipt.Started -cnotcontains $row.Key) { continue }
         $target = $catalog[$row.Key]
         if (-not $target -or $target.Group -cne $row.Group -or $target.Key -cne $row.Key) {
             throw "Cannot match $($row.Key) to the current computer. Check installed roles or select unaffected groups with -Control."
@@ -4499,7 +4516,8 @@ switch ($Cmd.ToLower()) {
                 exit 1
             }
             if ($Action -eq 'ListBackups' -and ($PSBoundParameters.ContainsKey('Control') -or $PSBoundParameters.ContainsKey('Auto'))) {
-                Write-Host '[ERROR] -Control and -Auto are only used with Configure or Restore.' -ForegroundColor Red
+                if ($isBaseline) { Write-Host '[ERROR] ListBackups does not accept -Control or -Auto.' -ForegroundColor Red }
+                else { Write-Host '[ERROR] -Control and -Auto are only used with Configure or Restore.' -ForegroundColor Red }
                 exit 1
             }
             if ($Action -eq 'Backup' -and $PSBoundParameters.ContainsKey('Auto')) {
