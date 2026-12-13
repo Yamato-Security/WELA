@@ -2295,7 +2295,7 @@ function Write-WelaIisLine {
 }
 
 function Write-WelaIisReport {
-    param($Plan)
+    param($Plan, [switch]$SummarizeApplications)
     if ($Plan.HostState.Status -ne 'Installed') {
         Write-WelaIisLine $(if ($Plan.HostState.Status -eq 'NotInstalled') { 'N/A' } else { 'UNKNOWN' }) $Plan.HostState.Diagnostic
         return
@@ -2322,7 +2322,14 @@ function Write-WelaIisReport {
     Write-Host 'IIS W3C logging:'
     if ($Plan.W3c.Status -eq 'NotInstalled') { Write-WelaIisLine 'N/A' 'IIS is not installed.' }
     elseif (-not @($Plan.W3c.Scopes).Count) { Write-WelaIisLine 'UNKNOWN' "IIS logging could not be read: $($Plan.W3c.Diagnostic)" }
+    $applications = 0
+    $affected = 0
     foreach ($scope in @($Plan.W3c.Scopes)) {
+        if ($SummarizeApplications -and $scope.App -and $scope.Status -in @('AlreadyCompliant', 'ChangeRequired')) {
+            $applications++
+            if ($scope.Status -eq 'ChangeRequired') { $affected++ }
+            continue
+        }
         switch ($scope.Status) {
             'AlreadyCompliant' { Write-WelaIisLine 'OK' $scope.Id }
             'FollowsSiteDefaults' { Write-WelaIisLine 'FOLLOWS' "$($scope.Id): uses the site defaults" }
@@ -2330,18 +2337,26 @@ function Write-WelaIisReport {
             default { Write-WelaIisLine $(if ($scope.Status -eq 'Blocked') { 'BLOCKED' } else { 'UNKNOWN' }) "$($scope.Id): $($scope.Diagnostic)" }
         }
     }
+    if ($applications) {
+        if ($affected) { Write-WelaIisLine 'MISSING' "Request logging needs attention for $affected of $applications IIS applications. Run Audit for the individual settings." }
+        else { Write-WelaIisLine 'OK' "Request logging settings for all IIS applications ($applications)" }
+    }
     Write-Host ''
     Write-Host 'Detection rules:'
     foreach ($rule in @($Plan.Rules)) {
         Write-WelaIisLine $(switch ($rule.State) { 'Ready' { 'READY' } 'NotApplicable' { 'N/A' } default { 'MISSING' } }) "$($rule.Title) ($($rule.Source), $($rule.Cve))"
+        # In Configure the settings are already listed above. Do not repeat every
+        # application under each rule. The final verification still lists failures.
+        if ($SummarizeApplications) { continue }
         foreach ($item in @($rule.Missing)) { Write-Host "      - $item" -ForegroundColor DarkGray }
     }
     Write-Host ''
 }
 
 function Add-WelaIisResult {
-    param($Results, [string]$Id, [string]$Status, [string]$Detail)
-    $Results.Add([pscustomobject]@{ Id = $Id; Status = $Status; Detail = $Detail })
+    param($Results, [string]$Id, [string]$Status, [string]$Detail, [string]$Application)
+    $Results.Add([pscustomobject]@{ Id = $Id; Status = $Status; Detail = $Detail; Application = $Application })
+    if ($Application -and $Status -in @('Applied', 'AlreadyCompliant')) { return }
     $label = switch ($Status) { 'Applied' { 'OK' } 'AlreadyCompliant' { 'SKIPPED' } 'Blocked' { 'BLOCKED' } default { 'ERROR' } }
     $color = switch ($Status) { 'Applied' { 'Green' } 'AlreadyCompliant' { 'Yellow' } 'Blocked' { 'DarkYellow' } default { 'Red' } }
     Write-Host "[$label] $Id : $Detail" -ForegroundColor $color
@@ -2477,6 +2492,7 @@ function Backup-WelaIisConfiguration {
     $name = 'WELA-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
     $null = Invoke-WelaIisAppcmd -Arguments @('add', 'backup', $name)
     Write-Host "[OK] IIS configuration backup '$name' (restore with: appcmd restore backup $name)" -ForegroundColor Green
+    Write-Host '[WARN] Restoring this backup stops IIS and reverts server-wide IIS configuration.' -ForegroundColor Yellow
     return $name
 }
 
@@ -2496,14 +2512,15 @@ function Set-WelaIisW3cLogging {
             continue
         }
         if ($Describe) {
-            if ($scope.App) { "IIS $($scope.Id): set dontLog=false, selectiveLogging=LogAll if still required after parent changes" }
-            elseif ($scope.PSObject.Properties['App']) { "IIS $($scope.Id): set dontLog=false, selectiveLogging=LogAll" }
+            # Application settings are conditional on their parents and are grouped in the preview.
+            if ($scope.App) { continue }
+            if ($scope.PSObject.Properties['App']) { "IIS $($scope.Id): set dontLog=false, selectiveLogging=LogAll" }
             else { "IIS $($scope.Id): $(@($scope.Missing) -join ', ') (other log fields are kept)" }
             continue
         }
         try {
             $fresh = Get-WelaIisScopeState $scope
-            if (Test-WelaIisScopeCompliant $fresh) { Add-WelaIisResult $Results $scope.Id 'AlreadyCompliant' 'Already configured'; continue }
+            if (Test-WelaIisScopeCompliant $fresh) { Add-WelaIisResult $Results $scope.Id 'AlreadyCompliant' 'Already configured' -Application $scope.App; continue }
             if (-not $backup) { $backup = Backup-WelaIisConfiguration }
             if ($scope.Id -eq 'Central W3C log') {
                 $arguments = @('set', 'config', '-section:system.applicationHost/log') + @(Get-WelaIisLogFileArguments 'centralW3CLogFile' $fresh.LogFile) + '/commit:apphost'
@@ -2518,9 +2535,26 @@ function Set-WelaIisW3cLogging {
             }
             $null = Invoke-WelaIisAppcmd -Arguments $arguments
             if (-not (Test-WelaIisScopeCompliant (Get-WelaIisScopeState $scope))) { throw 'the settings did not read back' }
-            Add-WelaIisResult $Results $scope.Id 'Applied' "appcmd $($arguments -join ' ')"
-        } catch { Add-WelaIisResult $Results $scope.Id 'Failed' "$_" }
+            Add-WelaIisResult $Results $scope.Id 'Applied' "appcmd $($arguments -join ' ')" -Application $scope.App
+        } catch { Add-WelaIisResult $Results $scope.Id 'Failed' "$_" -Application $scope.App }
     }
+}
+
+function Write-WelaIisApplicationSummary {
+    param($Results)
+    $rechecked = @($Results | Where-Object { $_.Application })
+    if (-not $rechecked.Count) { return }
+    # A successful recheck needs no local edit, regardless of whether inheritance
+    # or a concurrent administrator corrected the setting.
+    $unchanged = @($rechecked | Where-Object Status -eq 'AlreadyCompliant').Count
+    $corrected = @($rechecked | Where-Object Status -eq 'Applied').Count
+    $failed = @($rechecked | Where-Object Status -eq 'Failed').Count
+    Write-Host ''
+    Write-Host 'Application request logging:'
+    Write-Host "  Applications checked: $($rechecked.Count)"
+    Write-Host "  No local change needed: $unchanged"
+    Write-Host "  Application overrides corrected: $corrected"
+    Write-Host "  Failed: $failed" -ForegroundColor $(if ($failed) { 'Red' } else { 'Green' })
 }
 
 function Test-WelaIisControlComplete {
@@ -2559,7 +2593,7 @@ function Invoke-WelaIisAuditing {
         if (-not $priv['SeSecurityPrivilege']) { Write-Host '[WARN] SeSecurityPrivilege could not be enabled, so audit entries (SACLs) cannot be read or written.' -ForegroundColor DarkYellow }
     }
     $plan = Get-WelaIisAuditPlan $hostState
-    Write-WelaIisReport $plan
+    Write-WelaIisReport $plan -SummarizeApplications:($Action -eq 'Configure' -and $Control -contains 'W3cLogging')
     if ($hostState.Status -ne 'Installed') {
         return [pscustomobject]@{ Action = $Action; Plan = $plan; Results = @(); Errors = [int]($hostState.Status -eq 'Unknown'); Rules = $plan.Rules }
     }
@@ -2573,13 +2607,36 @@ function Invoke-WelaIisAuditing {
     $pending = @()
     if ($Control -contains 'AuditPolicy') { $pending += @(Set-WelaIisAuditPolicy $plan $results -Describe) }
     if ($Control -contains 'Sacl') { $pending += @(Set-WelaIisSacls $plan $results -Describe) }
-    if ($Control -contains 'W3cLogging') { $pending += @(Set-WelaIisW3cLogging $plan $results -Describe) }
-    if ($pending.Count) {
-        Write-Host 'Planned changes:'
-        foreach ($item in $pending) { Write-Host "  - $item" }
+    $windowsChanges = $pending.Count
+    $appCount = 0
+    if ($Control -contains 'W3cLogging') {
+        $pending += @(Set-WelaIisW3cLogging $plan $results -Describe)
+        $appCount = @($plan.W3c.Scopes | Where-Object { $_.App -and $_.Status -eq 'ChangeRequired' }).Count
+    }
+    # Application overrides can be the only work. They still require confirmation
+    # and a full final audit, even when there are no server-level changes.
+    $hasChanges = $pending.Count -gt 0 -or $appCount -gt 0
+    if ($hasChanges) {
+        if ($pending.Count) {
+            Write-Host 'Planned changes:'
+            foreach ($item in $pending) { Write-Host "  - $item" }
+            Write-Host ''
+        }
+        if ($appCount) {
+            Write-Host $(if ($pending.Count) { 'Additional verification:' } else { 'Planned changes:' })
+            Write-Host "  - Recheck application request logging ($appCount affected) after any parent changes."
+            Write-Host '  - Set dontLog=false and selectiveLogging=LogAll only where still needed.'
+            Write-Host ''
+        }
+        if ($windowsChanges) {
+            Write-Host '[WARN] Windows auditing can increase Security log volume. IIS backups do not restore audit policy or SACLs.' -ForegroundColor Yellow
+        }
+        if ($appCount -or $pending.Count -gt $windowsChanges) {
+            Write-Host '[WARN] IIS logs can grow and may contain sensitive URL query parameters.' -ForegroundColor Yellow
+        }
         Write-Host ''
         if (-not $Auto) {
-            $response = Read-Host "Apply these $($pending.Count) change(s)? (Y/n)"
+            $response = Read-Host 'Apply changes? (Y/n)'
             if ($response -notin @('', 'Y', 'y')) {
                 Write-Host 'Aborted. Nothing was changed.' -ForegroundColor Yellow
                 return [pscustomobject]@{ Action = 'Configure'; Plan = $plan; Results = @(); Errors = 0; Rules = $plan.Rules; Aborted = $true }
@@ -2598,8 +2655,9 @@ function Invoke-WelaIisAuditing {
     if ($Control -contains 'AuditPolicy') { Set-WelaIisAuditPolicy $plan $results }
     if ($Control -contains 'Sacl') { Set-WelaIisSacls $plan $results }
     if ($Control -contains 'W3cLogging') { Set-WelaIisW3cLogging $plan $results }
-    $after = if ($pending.Count) { Get-WelaIisAuditPlan } else { $plan }
-    if ($pending.Count) {
+    Write-WelaIisApplicationSummary $results
+    $after = if ($hasChanges) { Get-WelaIisAuditPlan } else { $plan }
+    if ($hasChanges) {
         Write-Host ''
         Write-Host 'Detection rules after the changes:'
         foreach ($rule in @($after.Rules)) {
@@ -2608,7 +2666,7 @@ function Invoke-WelaIisAuditing {
         }
     }
     $errors = @($results | Where-Object { $_.Status -in @('Failed', 'Blocked') }).Count
-    if ($pending.Count -and -not $errors) {
+    if ($hasChanges -and -not $errors) {
         foreach ($group in $Control) {
             if (-not (Test-WelaIisControlComplete $after $group)) {
                 Add-WelaIisResult $results $group 'Failed' 'Final verification found unresolved settings. Run Audit again to review the current state.'
@@ -2743,6 +2801,8 @@ switch ($Cmd.ToLower()) {
             Write-Host "Run elevated. Hosts without the IIS web service (W3SVC) are skipped. IIS requires appcmd.exe."
             Write-Host "Configure only adds missing settings. It never creates target keys or files, never installs"
             Write-Host "Windows features and never changes the central logging mode. WELA backs up IIS before editing it."
+            Write-Host "Use Audit for per-application details. Configure groups application rechecks and names failures."
+            Write-Host "Check log capacity and query-string privacy. IIS backups exclude audit policy and SACL changes."
             Write-Host "Audit exits 1 for unreadable, unknown or blocked settings. Ordinary missing settings exit 0."
             Write-Host "Configure exits 1 if a selected group is blocked, fails or remains incomplete after changes."
             Write-Host ""

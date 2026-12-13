@@ -117,6 +117,42 @@ arguments before checking the host. Use `Audit` to preview the settings. WELA do
   configuration backup named `WELA-<timestamp>` is made before the first IIS change, and the
   command prints how to restore it (`appcmd restore backup <name>`).
 
+### Before applying changes
+
+Start with `Audit` to see the effective settings for each application. For a one-off check, launch
+an elevated PowerShell process with `powershell.exe -NoProfile -File .\WELA.ps1 iis-auditing`.
+This keeps the privilege WELA enables to read audit entries scoped to that process.
+
+- Check your Group Policy baseline and Security log capacity. Changing audit precedence affects
+  the entire machine. Enabling success auditing can generate events for other files and registry
+  keys that already have matching audit entries.
+- Check free space, retention, log access and downstream parsers before enabling W3C logging for
+  all requests. Query strings can contain sensitive values, and changing the format or fields
+  can affect log consumers.
+- Record the original Windows audit policy and SACLs separately. An IIS backup covers IIS
+  configuration only. A failure can leave earlier changes in place. [Restoring an IIS
+  backup](https://learn.microsoft.com/en-us/iis/get-started/getting-started-with-iis/getting-started-with-appcmdexe)
+  stops IIS and reverts server-wide configuration, including unrelated changes made since the backup.
+
+### Application checks and results
+
+`Configure` groups the affected applications in the preview. Even when application settings are
+the only pending work, WELA asks for confirmation unless you specify `-Auto`. It rechecks each
+affected application after any parent changes and names individual failures. For example, a
+server with 25 affected applications might produce this summary.
+
+```text
+Application request logging:
+  Applications checked: 25
+  No local change needed: 22
+  Application overrides corrected: 3
+  Failed: 0
+```
+
+These counts cover the affected applications that WELA rechecked. In this example, 22 had the
+required settings at recheck time and WELA made no local edits to them. A successful recheck
+alone cannot establish whether the application inherited the setting.
+
 WELA reports the following conditions as `[BLOCKED]` and leaves them for an administrator to resolve.
 
 - The IIS **HTTP Logging** role service (`HttpLoggingModule`) is not installed or not enabled. Without

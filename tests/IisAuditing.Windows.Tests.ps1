@@ -107,6 +107,7 @@ try {
 
     $configure = Public 'configure' @('-IisAuditAction', 'Configure', '-Auto')
     Assert ($configure.ExitCode -eq 0 -and $configure.Output -notmatch '\[ERROR\]') "Configure succeeds: $($configure.Output)"
+    Assert ($configure.Output -match 'Additional verification:' -and $configure.Output -match 'Application overrides corrected: [1-9]' -and $configure.Output -match 'Failed: 0' -and $configure.Output -notmatch "Request logging for 'Default Web Site/'") 'The application override is summarized without repeating individual successes.'
     Assert (((Get-WelaIisAuditPolicyMask -Guid $fs) -band 1) -and ((Get-WelaIisAuditPolicyMask -Guid $reg) -band 1)) 'File System and Registry success auditing are enabled.'
     Assert ((Get-WelaIisPrecedence).State -eq 'Enabled') 'Subcategory audit policy takes precedence.'
     foreach ($t in $targets) {
@@ -124,6 +125,7 @@ try {
 
     $again = Public 'repeat' @('-IisAuditAction', 'Configure', '-Auto')
     Assert ($again.ExitCode -eq 0 -and $again.Output -match 'Nothing to change' -and $again.Output -notmatch '(?m)^\[OK\] ' -and @(WelaBackups).Count -eq $originalBackups.Count + 1) 'A second run is idempotent.'
+    Assert ($again.Output -notmatch 'Additional verification:|Application request logging:') 'The repeat run reports no pending or completed application edits.'
 
     # Benign local evidence that the audit entries and fields produce what the rules read.
     $since = (Get-Date).AddSeconds(-5); $files = @($targets | Where-Object Kind -eq 'FileSystem' | ForEach-Object NativeName)

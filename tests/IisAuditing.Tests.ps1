@@ -146,6 +146,7 @@ Assert ((Scope $r "Site 'Default Web Site'").Status -ceq 'FollowsSiteDefaults' -
 Assert ((@($r.Plan.Sacl.Targets | Where-Object { $_.NativeName -eq $autogen })[0]).Status -ceq 'ChangeRequired') 'A failure-only entry does not satisfy the success requirement.'
 Assert ((Printed '^\s+\[MISSING\] File System success auditing \(current: Failure\)') -and (Printed '\[MISSING\] HKLM\\SOFTWARE\\Microsoft\\ASP.NET') -and (Printed '\[MISSING\] Request logging for ''Default Web Site/''') -and (Printed '\[MISSING\] Request logging for ''Legacy/''')) 'Audit prints effective request settings without guessing inheritance.'
 Assert (-not (Printed '^PROMPT')) 'Audit never prompts.'
+Assert (-not (Printed 'Additional verification|Application request logging:|^\[WARN\]')) 'Read-only Audit keeps per-application details without a configuration plan.'
 
 # --- Configure ---------------------------------------------------------------------------------
 Reset
@@ -160,17 +161,22 @@ Assert ($script:iis.Server.selectiveLogging -ceq 'LogAll' -and $script:iis.Apps[
 Assert ($script:backups -eq 1 -and $script:writes.IndexOf('backup') -lt $script:writes.IndexOf(@($script:writes | Where-Object { $_ -like 'appcmd:*' })[0])) 'IIS is backed up once, before the first IIS change.'
 Assert (@($r.Rules | Where-Object { $_.State -ne 'Ready' }).Count -eq 0) 'All four rules are ready afterwards.'
 Assert (@($r.Results | Where-Object { $_.Status -eq 'Applied' }).Count -eq 9 -and (Row $r "Request logging for 'Default Web Site/'").Status -eq 'AlreadyCompliant') 'Nine changes and one application fixed by inheritance.'
+Assert ((Printed '^Additional verification:') -and (Printed 'Recheck application request logging \(2 affected\)') -and -not (Printed 'Request logging for ''(Default Web Site|Legacy)/''')) 'Configure groups routine checks in the report, plan and results.'
+Assert ((Printed 'Applications checked: 2$') -and (Printed 'No local change needed: 1$') -and (Printed 'Application overrides corrected: 1$') -and (Printed 'Failed: 0$')) 'The summary separates inherited coverage from local overrides.'
+Assert ((Printed 'Security log volume') -and (Printed 'sensitive URL query') -and -not (Printed '^PROMPT')) 'Auto still reports consequences without prompting.'
 
 $before = $script:writes.Count
 $script:out.Clear()
 $again = Configure -Prompt
 Assert ($again.Errors -eq 0 -and $script:writes.Count -eq $before -and @($again.Results).Count -eq 0 -and $script:backups -eq 1) 'A second run is idempotent.'
 Assert ((Printed 'Nothing to change') -and -not (Printed '^PROMPT')) 'A compliant host is not prompted.'
+Assert (-not (Printed 'Application request logging:|Additional verification:|^\[WARN\]')) 'A no-op produces no change warnings or recheck summary.'
 
 Reset
 $script:response = 'n'
 $r = Configure -Prompt
-Assert ($r.Aborted -and $script:writes.Count -eq 0 -and (Printed '^PROMPT: Apply these 10 change\(s\)') -and (Printed 'if still required after parent changes')) 'Declining the prompt changes nothing.'
+Assert ($r.Aborted -and $script:writes.Count -eq 0 -and (Printed '^PROMPT: Apply changes\? \(Y/n\)') -and (Printed 'only where still needed')) 'Declining the combined plan changes nothing.'
+Assert ($script:out.IndexOf('Additional verification:') -lt $script:out.IndexOf('PROMPT: Apply changes? (Y/n)') -and -not (Printed 'Applications checked:')) 'The recheck plan precedes confirmation, and declining does not claim results.'
 
 Reset
 $script:iis.Apps['Legacy/'].selectiveLogging = $script:iis.Server.selectiveLogging
@@ -185,9 +191,29 @@ Assert ($again.Errors -eq 0 -and $script:writes.Count -eq $before) 'No second wr
 # write used to issue 1,690 calls with 25 applications.
 $script:iis.Apps = [ordered]@{}
 foreach ($idx in 1..25) { $script:iis.Apps["App$idx/"] = [ordered]@{ selectiveLogging = 'LogError' } }
+$script:out.Clear()
+$script:response = 'n'
+$before = $script:writes.Count
+$r = Configure -Prompt -Control W3cLogging
+Assert ($r.Aborted -and $script:writes.Count -eq $before -and (Printed '^PROMPT: Apply changes\?') -and (Printed 'Recheck application request logging \(25 affected\)')) 'An application-only plan still requires consent.'
+Assert ((Printed '^Planned changes:') -and -not (Printed 'Additional verification:|No local change needed|Security log volume|App[0-9]+/')) 'Application-only preview is concise and does not show unselected controls.'
+$script:out.Clear()
 $script:appcmdCalls = 0
 $r = Configure -Control W3cLogging
 Assert ($r.Errors -eq 0 -and @($r.Results | Where-Object Status -eq 'Applied').Count -eq 25 -and $script:appcmdCalls -le 270) "Scoped readbacks for 25 apps ($script:appcmdCalls appcmd calls)."
+Assert ((Printed 'Applications checked: 25$') -and (Printed 'Application overrides corrected: 25$') -and -not (Printed 'App[0-9]+/')) 'A large set of application overrides produces a single summary.'
+Assert ((Printed '^Detection rules after the changes:') -and @($r.Results | Where-Object Application).Count -eq 25) 'Application-only runs keep final verification and individual result objects.'
+
+# If the server and most applications share an inherited value, only the actual overrides need writes.
+$script:iis.Server.selectiveLogging = 'LogError'
+foreach ($idx in 1..25) {
+    $script:iis.Apps["App$idx/"] = [ordered]@{}
+    if ($idx -le 3) { $script:iis.Apps["App$idx/"].selectiveLogging = 'LogError' }
+}
+$script:out.Clear()
+$r = Configure -Control W3cLogging
+Assert ($r.Errors -eq 0 -and (Printed 'Applications checked: 25$') -and (Printed 'No local change needed: 22$') -and (Printed 'Application overrides corrected: 3$') -and (Printed 'Failed: 0$')) 'A 25-application server reports the exact 22/3 split.'
+Assert (@($r.Results | Where-Object { $_.Application -and $_.Status -eq 'Applied' }).Count -eq 3 -and -not (Printed 'App[0-9]+/')) 'The server setting is excluded from the application totals.'
 
 # --- Settings that are reported, not changed -----------------------------------------------------
 Reset
@@ -224,6 +250,7 @@ Assert (@($a.Rules | Where-Object { $_.State -eq 'Missing' -and $_.Id -like 'kum
 $before = $script:writes.Count
 $r = Configure -Control W3cLogging
 Assert ($r.Errors -eq 1 -and $script:writes.Count -eq $before) 'Module overrides are reported without reinstalling or editing modules.'
+Assert ((Printed "^\[BLOCKED\] IIS HTTP Logging module for 'Legacy/'") -and -not (Printed '^PROMPT:')) 'Per-application module blockers remain visible.'
 
 Reset
 $script:iis.Mode = 'Unexpected'
@@ -274,6 +301,7 @@ Reset
 $script:onPrompt = { $script:iis.Apps.Remove('Legacy/') }
 $r = Configure -Prompt -Control W3cLogging
 Assert ($r.Errors -eq 1 -and (Row $r "Request logging for 'Legacy/'").Detail -match 'no longer exists' -and -not @($script:writes | Where-Object { $_ -like 'appcmd:set config Legacy/*' }).Count) 'A vanished application must not receive a new configuration path.'
+Assert ((Printed "^\[ERROR\] Request logging for 'Legacy/'.*no longer exists") -and (Printed 'Failed: 1$') -and (Printed 'No local change needed: 1$')) 'A failed application recheck stays visible by name and is counted once.'
 
 Reset
 $script:onPrompt = { $script:iis.Apps['New/'] = [ordered]@{ dontLog = 'true' } }
@@ -314,6 +342,11 @@ Assert ($r.Errors -ge 1 -and (Row $r 'Site defaults').Status -ceq 'Failed' -and 
 Reset
 $r = Configure -Control W3cLogging
 Assert ($r.Errors -eq 0 -and $script:masks[$reg] -eq 0 -and $script:writes -notcontains 'precedence' -and -not @($script:writes | Where-Object { $_ -like 'sacl:*' }).Count -and $script:iis.Server.selectiveLogging -ceq 'LogAll') 'Control selection limits changes to IIS logging.'
+Assert ((Printed 'sensitive URL query') -and -not (Printed 'Security log volume')) 'IIS-only configuration warns about IIS logging only.'
+
+Reset
+$r = Configure -Control AuditPolicy
+Assert ((Printed 'Security log volume') -and -not (Printed 'sensitive URL query|Additional verification:|Application request logging:')) 'Policy-only configuration does not plan or report application writes.'
 
 Reset
 $script:failRead = $true
