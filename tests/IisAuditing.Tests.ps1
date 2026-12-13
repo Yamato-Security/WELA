@@ -277,7 +277,29 @@ Assert ($script:iis.Server.selectiveLogging -ceq 'LogAll' -and $script:masks[$fs
 Reset
 $script:iis.Mode = 'CentralW3C'
 $r = Configure
-Assert ($r.Errors -eq 0 -and $script:iis.Central.enabled -ceq 'true' -and $script:iis.Central.logExtFileFlags -ceq 'Date,Time,ClientIP,UriStem,UriQuery,HttpStatus,HttpSubStatus,Win32Status,Method,UserName,UserAgent,TimeTaken' -and -not @($script:writes | Where-Object { $_ -like '*siteDefaults*' }).Count) 'Central W3C logging is configured instead of the site defaults.'
+Assert ($r.Errors -eq 0 -and $script:iis.Central.enabled -ceq 'true' -and $script:iis.Central.logExtFileFlags -ceq 'Date,Time,ClientIP,UriStem,UriQuery,HttpStatus,HttpSubStatus,Win32Status,Method,UserName,UserAgent,TimeTaken,SiteName' -and -not @($script:writes | Where-Object { $_ -like '*siteDefaults*' }).Count) 'Central W3C logging is configured instead of the site defaults.'
+Assert (@($r.Rules | Where-Object State -ne 'Ready').Count -eq 0) 'All rules are ready after central configuration.'
+
+# An existing central log may have every per-site field yet no site identity.
+$script:iis.Central.logExtFileFlags = ($WelaIisW3cFields + 'Cookie') -join ','
+$before = $script:writes.Count
+$a = Invoke-WelaIisAuditing -Action Audit
+Assert ($script:writes.Count -eq $before -and (Scope $a 'Central W3C log').Missing -ceq 'SiteName' -and $a.Plan.W3c.Diagnostic -match 'SiteName') 'Central W3C audit reports the missing site field without writing.'
+foreach ($id in @('kumade-sigma-scan-iis2bleed', 'kumade-sigma-scan-cve-2026-105519')) {
+    Assert ((Rule $a.Rules $id).State -ceq 'Missing' -and (Rule $a.Rules $id).Missing -match 'SiteName') "Central correlation $id requires site identity."
+}
+Assert ((Rule $a.Rules 'kumade-sigma-scan-nemesiis').State -ceq 'Ready') 'Single-request rules still work without a site field.'
+$r = Configure -Control W3cLogging
+Assert ($r.Errors -eq 0 -and $script:iis.Central.logExtFileFlags -ceq (($WelaIisW3cFields + 'Cookie' + 'SiteName') -join ',')) 'Configure adds SiteName alone and preserves custom fields.'
+$before = $script:writes.Count
+$r = Configure -Control W3cLogging
+Assert ($r.Errors -eq 0 -and $script:writes.Count -eq $before) 'Central logging does not need a second write.'
+
+# Removing only the query breaks bypass exclusions, but not IIS2Bleed.
+$script:iis.Central.logExtFileFlags = $script:iis.Central.logExtFileFlags.Replace(',UriQuery', '')
+$a = Invoke-WelaIisAuditing -Action Audit
+Assert ((Rule $a.Rules 'kumade-sigma-scan-cve-2026-105519').Missing -match 'UriQuery') 'The bypass rules consult the query when excluding other indicators.'
+Assert ((Rule $a.Rules 'kumade-sigma-scan-iis2bleed').State -ceq 'Ready') 'IIS2Bleed does not require UriQuery.'
 
 Reset
 $script:iis.Module.Global = $false; $script:iis.Module.Server = $false

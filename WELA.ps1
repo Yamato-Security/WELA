@@ -1828,18 +1828,18 @@ $WelaIisEveryone       = 'S-1-1-0'
 $WelaIisBackupPattern  = '\AWELA-[0-9]{8}-[0-9]{6}-[a-f0-9]{12}\z'
 # c-uri is cs-uri-stem plus cs-uri-query. The IIS2Bleed rules also match sc-status, sc-substatus
 # and sc-win32-status, and its correlation groups requests by c-ip within a time window.
-# time-taken separates a NemesIIS request that compiled code from one rejected at once,
-# cs(User-Agent) shows NemesIIS scanners, cs-username shows whether a client was signed in
-# (CVE-2026-105519) and cs-method shows how a web shell was used. IIS logs all four by default.
+# time-taken and sc-status help prioritize suspicious requests. Neither proves execution.
+# cs(User-Agent), cs-username and cs-method give the analyst context for the request.
 $WelaIisW3cFields = @('Date', 'Time', 'ClientIP', 'UriStem', 'UriQuery', 'HttpStatus', 'HttpSubStatus', 'Win32Status', 'Method', 'UserName', 'UserAgent', 'TimeTaken')
+# A central log mixes sites. Per-site logs already have a W3SVC<n> directory.
+$WelaIisCentralW3cFields = $WelaIisW3cFields + 'SiteName'
 $WelaIisRules = @(
     [pscustomobject]@{ Id = '04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5'; Title = 'IIS Worker Reading ASP.NET Web Administration Page From WinSxS'; Cve = 'CVE-2026-142748'; Source = 'Hayabusa, SigmaHQ #6747'; Needs = 'FileSystem' }
     [pscustomobject]@{ Id = '8a02565f-8de3-49f1-a0cf-9e10a797632e'; Title = 'ASP.NET Auto-Generated Machine Key Registry Access'; Cve = 'CVE-2026-142748'; Source = 'Hayabusa, SigmaHQ #6750'; Needs = 'Registry' }
     [pscustomobject]@{ Id = 'kumade-sigma-scan-nemesiis'; Title = 'NemesIIS request rules'; Cve = 'CVE-2026-142748'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'UriStem', 'UriQuery', 'HttpStatus', 'TimeTaken', 'UserAgent') }
-    [pscustomobject]@{ Id = 'kumade-sigma-scan-iis2bleed'; Title = 'IIS2Bleed request rules and correlation'; Cve = 'CVE-2026-145705'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'HttpStatus', 'HttpSubStatus', 'Win32Status') }
-    # The access bypass rules pair a refusal with a later 200 on another spelling of the page, from the same
-    # client and without a signed-in user, so they need cs-username as well as the request fields.
-    [pscustomobject]@{ Id = 'kumade-sigma-scan-cve-2026-105519'; Title = 'IIS access bypass request rules and correlation'; Cve = 'CVE-2026-105519'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'HttpStatus', 'UserName') }
+    [pscustomobject]@{ Id = 'kumade-sigma-scan-iis2bleed'; Title = 'IIS2Bleed request rules and correlation'; Cve = 'CVE-2026-145705'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'HttpStatus', 'HttpSubStatus', 'Win32Status', 'SiteName') }
+    # The bypass rules exclude other exploit indicators in c-uri, including cs-uri-query.
+    [pscustomobject]@{ Id = 'kumade-sigma-scan-cve-2026-105519'; Title = 'IIS access bypass request rules and correlation'; Cve = 'CVE-2026-105519'; Source = 'Kumade sigma-scan'; Needs = 'W3c'; Fields = @('Date', 'Time', 'ClientIP', 'UriStem', 'UriQuery', 'HttpStatus', 'UserName', 'SiteName') }
 )
 
 function Initialize-WelaIisNative {
@@ -2109,14 +2109,20 @@ function ConvertTo-WelaIisFlagList {
 }
 
 function Get-WelaIisLogFileState {
-    param($Element, $Fallback)
+    param($Element, $Fallback, [string[]]$RequiredFields = $script:WelaIisW3cFields)
     $read = {
         param($name)
         if ($Element -and $Element.HasAttribute($name)) { return $Element.GetAttribute($name) }
         if ($Fallback) { return $Fallback.$name }
         return $null
     }
-    [pscustomobject]@{ logFormat = & $read 'logFormat'; enabled = & $read 'enabled'; logTargetW3C = & $read 'logTargetW3C'; logExtFileFlags = & $read 'logExtFileFlags' }
+    [pscustomobject]@{
+        logFormat = & $read 'logFormat'
+        enabled = & $read 'enabled'
+        logTargetW3C = & $read 'logTargetW3C'
+        logExtFileFlags = & $read 'logExtFileFlags'
+        RequiredFields = $RequiredFields
+    }
 }
 
 function Get-WelaIisLogFileMissing {
@@ -2127,7 +2133,7 @@ function Get-WelaIisLogFileMissing {
     # IIS 8.0 and earlier have no logTargetW3C attribute and always write files.
     if ($LogFile.logTargetW3C -and (ConvertTo-WelaIisFlagList $LogFile.logTargetW3C) -notcontains 'File') { $missing += 'logTargetW3C includes File' }
     $flags = ConvertTo-WelaIisFlagList $LogFile.logExtFileFlags
-    foreach ($field in $script:WelaIisW3cFields) { if ($flags -notcontains $field) { $missing += $field } }
+    foreach ($field in $LogFile.RequiredFields) { if ($flags -notcontains $field) { $missing += $field } }
     return $missing
 }
 
@@ -2138,7 +2144,7 @@ function Read-WelaIisCentralLog {
     $central = $log.SelectSingleNode('centralW3CLogFile')
     if ($mode -eq 'CentralW3C' -and -not $central) { throw 'appcmd did not report centralW3CLogFile.' }
     $fallback = [pscustomobject]@{ logFormat = 'W3C'; enabled = $null; logTargetW3C = $null; logExtFileFlags = $null }
-    [pscustomobject]@{ Mode = $mode; LogFile = Get-WelaIisLogFileState $central $fallback }
+    [pscustomobject]@{ Mode = $mode; LogFile = Get-WelaIisLogFileState $central $fallback $script:WelaIisCentralW3cFields }
 }
 
 function Read-WelaIisSiteDefaults {
@@ -2274,7 +2280,8 @@ function Get-WelaIisW3cPlan {
         $scopes += [pscustomobject]@{ Id = $(if ($entry.Path) { "Request logging for '$($entry.Path)'" } else { 'Request logging (server)' }); App = $entry.Path; Status = $status; Missing = @(if (-not $ok) { 'dontLog=false, selectiveLogging=LogAll' }); Diagnostic = "dontLog=$($entry.dontLog), selectiveLogging=$($entry.selectiveLogging)" }
     }
     $status = if (@($scopes | Where-Object { $_.Status -in @('Unknown', 'Blocked') }).Count) { 'Blocked' } else { 'Read' }
-    [pscustomobject]@{ Status = $status; State = $state; Scopes = $scopes; Diagnostic = "Required W3C fields: $($script:WelaIisW3cFields -join ', ')." }
+    $required = if ($mode -eq 'CentralW3C') { $script:WelaIisCentralW3cFields } else { $script:WelaIisW3cFields }
+    [pscustomobject]@{ Status = $status; State = $state; Scopes = $scopes; Diagnostic = "Required W3C fields: $($required -join ', ')." }
 }
 
 function Get-WelaIisRuleReadiness {
@@ -2301,7 +2308,7 @@ function Get-WelaIisRuleReadiness {
                 if ($scope.Status -in @('AlreadyCompliant', 'FollowsSiteDefaults')) { continue }
                 if ($scope.Status -in @('Blocked', 'Unknown')) { $missing += "$($scope.Id): $($scope.Diagnostic)"; continue }
                 # A field this rule does not read is not reported against it; other settings always are.
-                $relevant = @($scope.Missing | Where-Object { $script:WelaIisW3cFields -notcontains $_ -or $rule.Fields -contains $_ })
+                $relevant = @($scope.Missing | Where-Object { $script:WelaIisCentralW3cFields -notcontains $_ -or $rule.Fields -contains $_ })
                 if ($relevant.Count) { $missing += "$($scope.Id): $($relevant -join ', ')" }
             }
         }
@@ -2491,7 +2498,7 @@ function Get-WelaIisLogFileArguments {
     if ([string]$LogFile.logFormat -ne 'W3C') { $arguments += "/$Prefix.logFormat:W3C" }
     if ([string]$LogFile.enabled -ne 'true') { $arguments += "/$Prefix.enabled:true" }
     if ($LogFile.logTargetW3C -and (ConvertTo-WelaIisFlagList $LogFile.logTargetW3C) -notcontains 'File') { $arguments += "/$Prefix.logTargetW3C:$(Get-WelaIisMergedFlags $LogFile.logTargetW3C @('File'))" }
-    $merged = Get-WelaIisMergedFlags $LogFile.logExtFileFlags $script:WelaIisW3cFields
+    $merged = Get-WelaIisMergedFlags $LogFile.logExtFileFlags $LogFile.RequiredFields
     if ($merged -ne ((ConvertTo-WelaIisFlagList $LogFile.logExtFileFlags) -join ',')) { $arguments += "/$Prefix.logExtFileFlags:$merged" }
     return $arguments
 }

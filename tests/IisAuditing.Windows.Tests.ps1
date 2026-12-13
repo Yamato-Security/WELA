@@ -212,6 +212,18 @@ try {
     $restoredAgain = Public 'restore-repeat' $restoreArgs
     Assert ($restoredAgain.ExitCode -eq 0 -and $restoredAgain.Output -match 'Nothing to restore' -and $restoredAgain.Output -notmatch 'stops IIS') "Repeat restore skips AppCmd: $($restoredAgain.Output)"
     Save 'rollback.json' @{ Precedence = $beforePrecedence.State; ApplicationHostRestored = ((Get-FileHash -LiteralPath $apphost).Hash -eq $fixtureHash); Service = [string](Get-Service W3SVC).Status; Targets = $targets.Count; Masks = @((Get-WelaIisAuditPolicyMask $fs), (Get-WelaIisAuditPolicyMask $reg)) }
+
+    # Exercise the central log schema on IIS itself. Only SiteName is missing.
+    $centralFlags = $WelaIisW3cFields -join ','
+    $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/log', '/centralLogFileMode:CentralW3C', '/centralW3CLogFile.enabled:true', "/centralW3CLogFile.logExtFileFlags:$centralFlags", '/commit:apphost')
+    $centralPlan = Get-WelaIisW3cPlan
+    $centralScope = @($centralPlan.Scopes | Where-Object Id -eq 'Central W3C log')
+    Assert ($centralScope.Count -eq 1 -and ($centralScope[0].Missing -join ',') -ceq 'SiteName') 'Central W3C needs a site identity even with all per-site fields.'
+    $centralRun = Public 'central-configure' @('-IisAuditAction', 'Configure', '-IisAuditControl', 'W3cLogging', '-Auto')
+    Assert ($centralRun.ExitCode -eq 0) "Central configuration succeeds: $($centralRun.Output)"
+    $central = Read-WelaIisCentralLog
+    Assert ($central.Mode -eq 'CentralW3C' -and (ConvertTo-WelaIisFlagList $central.LogFile.logExtFileFlags) -contains 'SiteName') 'IIS records the site in central W3C mode.'
+    Save 'central.json' $central
 } catch { $failure = $_ } finally {
     try { [IO.File]::WriteAllBytes($apphost, $originalHost) } catch { $cleanupErrors += "applicationHost.config: $_" }
     foreach ($name in @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })) {
