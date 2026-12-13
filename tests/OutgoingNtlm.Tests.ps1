@@ -10,7 +10,14 @@ function Reset-Policy($Value) {
     $script:state = @{
         Current=$Value; Reads=0; Writes=0; Prompt=''; Answer=''; ChangeOnRead=0
         ChangeInPrompt=$false; Fault=''; Backups=@{}; Last=$null; Incoming='DWord:2'
+        Messages=[Collections.Generic.List[string]]::new()
     }
+}
+# Assert the complete host messages before Windows PowerShell formats
+# the long remediation command for the current console width.
+function Write-Host {
+    param([Parameter(Position=0)]$Object,$ForegroundColor)
+    $state.Messages.Add([string]$Object)
 }
 function Test-Path { return $false }
 function Get-WelaDomainNtlmState { @{ Applicable=$false; Description='Not a domain controller' } }
@@ -83,10 +90,11 @@ foreach ($initial in 'Absent','DWord:0') {
 }
 foreach ($unchanged in 'DWord:1','DWord:2','DWord:3','QWord:0','String:0','String:2','ExpandString:0') {
     Reset-Policy $unchanged
-    $message = ConfigureAuditSettings -Control Registry -Auto 6>&1 | Out-String
+    ConfigureAuditSettings -Control Registry -Auto
     Assert (-not $state.Prompt -and -not $state.Writes -and -not $state.Last -and $state.Current -ceq $unchanged) "Auto preserves $unchanged."
     if ($unchanged -ceq 'DWord:2') {
-        Assert ($message -match 'Deny all was kept' -and $message -match 'Set-ItemProperty.+RestrictSendingNTLMTraffic -Value 1') 'Warn and give the manual correction.'
+        $message = $state.Messages -join [Environment]::NewLine
+        Assert ($message -match 'Deny all was kept' -and $message -match 'Set-ItemProperty.+RestrictSendingNTLMTraffic -Value 1') "Warn and give the manual correction. Output: $message"
     }
 }
 foreach ($answer in '','n','N','yes','y','Y') {

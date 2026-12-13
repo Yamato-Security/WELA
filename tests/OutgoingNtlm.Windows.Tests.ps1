@@ -10,6 +10,11 @@ if ($outgoingTarget.Count -ne 1 -or $outgoingTarget[0].Desired -cne 'DWord:1') {
 # Scope the fixture to one value. Use the actual registry, prompts, DPAPI
 # backups, preflight, plan and verification code from the command.
 function Get-WelaBaselineTargets { $outgoingTarget[0] }
+$messages = [Collections.Generic.List[string]]::new()
+function Write-Host {
+    param([Parameter(Position=0)]$Object,$ForegroundColor)
+    $messages.Add([string]$Object)
+}
 $script:count = 0
 function Assert($Value,$Message) {
     if (-not $Value) { throw "FAILED: $Message" }
@@ -19,7 +24,9 @@ $original = Get-WelaBaselineValue $outgoingTarget[0]
 try {
     foreach ($initial in 'Absent','DWord:0','DWord:2','DWord:1') {
         if ((Get-WelaBaselineValue $outgoingTarget[0]) -cne $initial) { Set-WelaBaselineValue $outgoingTarget[0] $initial }
-        $result = ConfigureAuditSettings -Control Registry -Auto 6>&1 | Out-String
+        $messages.Clear()
+        ConfigureAuditSettings -Control Registry -Auto
+        $result = $messages -join [Environment]::NewLine
         if ($initial -in 'DWord:1','DWord:2') {
             Assert ((Get-WelaBaselineValue $outgoingTarget[0]) -ceq $initial) "Auto must keep $initial."
             Assert ($result -notmatch 'Verified backup:') "No write for $initial."
