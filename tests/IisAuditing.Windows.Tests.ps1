@@ -131,10 +131,14 @@ try {
     Assert ($newBackups.Count -eq 1 -and $configure.Output -match [regex]::Escape("appcmd restore backup $($newBackups[0])")) 'IIS configuration is backed up once and the restore command is printed.'
     $id = $newBackups[0]
     $store = Get-WelaIisBackupDirectory
+    Assert (-not @(Get-ChildItem -LiteralPath $store -Filter "$id.*.pending").Count) 'Only complete records remain after Configure.'
     $list = Public 'list' @('-IisAuditAction', 'ListBackups')
     Assert ($list.ExitCode -eq 0 -and $list.Output -match $id -and $configure.Output -match "Restore -IisAuditBackup $id") 'The protected rollback record has the same ID as the IIS backup.'
     $saved = Read-WelaIisBackupFile $id before
     $receipt = Read-WelaIisBackupFile $id after
+    $duplicateRejected = $false
+    try { Write-WelaIisBackupFile $id before ([pscustomobject]@{ Id = 'duplicate' }) } catch { $duplicateRejected = $true }
+    Assert ($duplicateRejected -and (Read-WelaIisBackupFile $id before).Id -ceq $id -and -not (Test-Path -LiteralPath (Join-Path $store "$id.before.pending"))) 'An existing original is never overwritten by another backup.'
     Assert ($saved.Id -ceq $id -and $receipt.Started -contains 'IIS' -and $receipt.Started -contains 'Precedence' -and $receipt.Started -contains 'Registry' -and $receipt.Started -contains 'FileSystem') 'Windows and IIS changes share a verified restore point.'
     Assert (@($saved.Items | Where-Object Group -eq 'Sacl').Count -gt 0) 'The protected record contains SACL originals.'
     $after = Get-WelaIisAuditPlan

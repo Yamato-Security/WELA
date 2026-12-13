@@ -490,6 +490,15 @@ $script:onPrompt = { $script:masks[$reg] = 3 }
 $before = $script:writes.Count
 Assert (-not (Restore-WelaIisBackup $r.BackupId) -and $script:writes.Count -eq $before) 'A setting that changes during confirmation is rechecked before its write.'
 Reset
+$r = Configure
+$script:onPrompt = { $script:masks[$fs] = 2 }
+$before = $script:writes.Count
+Assert (-not (Restore-WelaIisBackup $r.BackupId) -and $script:writes.Count -eq $before -and (Printed 'plan changed during confirmation')) 'A changed Windows plan cancels the restore before stopping IIS.'
+Reset
+$r = Configure
+$script:response = 'y'
+Assert ((Restore-WelaIisBackup $r.BackupId) -and $script:writes -contains 'restore') 'Explicit confirmation restores a stable plan.'
+Reset
 $script:onBeforeSaved = { $script:acl[$webadmin] = @([pscustomobject]@{ Sid = 'S-1-1-0'; Mask = 1; Flags = 64; Ordinary = $true }) }
 $r = Configure -Control Sacl
 Assert ((Restore-WelaIisBackup $r.BackupId -Auto) -and $script:acl[$webadmin].Count -eq 1) 'A concurrent fix by another administrator is excluded from the change record.'

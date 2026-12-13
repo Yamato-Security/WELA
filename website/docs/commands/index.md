@@ -2,5 +2,5 @@
 - `audit-settings`: Check Windows event log audit policy settings.
 - `audit-filesize`: Check Windows event log file size.
 - `configure`: Configure recommended Windows event log audit policy and file size.
-- `iis-auditing`: Check or configure the logging that the NemesIIS and IIS2Bleed detections need on an IIS server.
+- `iis-auditing`: Check and configure logging for NemesIIS and IIS2Bleed detection, or restore the previous settings from a local backup.
 - `update-rules`: Update WELA's Sigma rules config files.

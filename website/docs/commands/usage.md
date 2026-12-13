@@ -88,7 +88,7 @@ The two rule sets read different logs:
 
 Run WELA as an administrator. The default action, `Audit`, is read-only. It reports each setting
 and explains which prerequisites are missing for each rule. If the IIS web service (`W3SVC`) is
-absent, both actions report `[N/A]` and leave the system-wide audit policy unchanged. A stopped
+absent, `Audit` and `Configure` report `[N/A]` and leave the system-wide audit policy unchanged. A stopped
 service still counts as installed. If IIS is installed but `appcmd.exe` is unavailable, WELA
 reports `[UNKNOWN]` and stops before changing any settings.
 
@@ -113,9 +113,7 @@ arguments before checking the host. Use `Audit` to preview the settings. WELA do
   central W3C log in central W3C mode) and to any site with its own log settings, keeps logging in
   W3C format and writes it to a file. It also sets `dontLog=false` and `selectiveLogging=LogAll` on
   the server. WELA then rechecks each affected application and changes only overrides that still
-  prevent logging. Inherited settings stay inherited. Existing fields keep their order. An IIS
-  configuration backup named `WELA-<timestamp>` is made before the first IIS change, and the
-  command prints how to restore it (`appcmd restore backup <name>`).
+  prevent logging. Inherited settings stay inherited. Existing fields keep their order.
 
 ### Before applying changes
 
@@ -129,10 +127,55 @@ This keeps the privilege WELA enables to read audit entries scoped to that proce
 - Check free space, retention, log access and downstream parsers before enabling W3C logging for
   all requests. Query strings can contain sensitive values, and changing the format or fields
   can affect log consumers.
-- Record the original Windows audit policy and SACLs separately. An IIS backup covers IIS
-  configuration only. A failure can leave earlier changes in place. [Restoring an IIS
-  backup](https://learn.microsoft.com/en-us/iis/get-started/getting-started-with-iis/getting-started-with-appcmdexe)
-  stops IIS and reverts server-wide configuration, including unrelated changes made since the backup.
+- Schedule a maintenance window if you may need to restore IIS. Avoid concurrent configuration
+  changes while WELA runs.
+
+### Backup and restore
+
+After confirmation, `Configure` saves the original settings **before the first change**, including
+when you use `-Auto`. It stops if the backup cannot be verified. `Audit`, a cancelled plan and
+a run with no pending changes do not create backups. Write down the backup ID and the restore
+command WELA prints. Backups are local to the server.
+
+| Group | What WELA can restore |
+| --- | --- |
+| `AuditPolicy` | The File System and Registry success audit settings and the previous audit precedence value, including an absent value. Failure auditing and unrelated subcategories are left alone. |
+| `Sacl` | The original audit entries on the affected files and registry keys. The owner and access permissions are preserved. |
+| `W3cLogging` | A native AppCmd backup with the same ID. **[AppCmd restore stops IIS](https://learn.microsoft.com/en-us/iis/get-started/getting-started-with-iis/getting-started-with-appcmdexe)** and restores server-wide IIS configuration, including settings unrelated to logging. |
+
+From elevated 64-bit PowerShell on the original server, list the IDs and choose the one printed by
+the run you want to undo. Replace the example ID with that exact value.
+
+```powershell
+.\WELA.ps1 iis-auditing -IisAuditAction ListBackups
+$id = 'WELA-20261213-090000-0123456789ab'
+.\WELA.ps1 iis-auditing -IisAuditAction Restore -IisAuditBackup $id
+```
+
+Review the list before typing `y`. Pressing Enter cancels the restore. `-Auto` skips the prompt.
+To restore **only Windows auditing** without stopping IIS, use the following command instead.
+
+```powershell
+.\WELA.ps1 iis-auditing -IisAuditAction Restore -IisAuditBackup $id -IisAuditControl AuditPolicy,Sacl
+```
+
+WELA compares the selected settings with their original and post-change values before writing.
+It skips settings already restored and refuses conflicting changes. If another administrator or
+Group Policy changed a setting, review it before proceeding. You can select unaffected groups
+separately. After restoring IIS, check service health and test the sites. Run `Audit` again to see
+which logging prerequisites are now missing.
+
+**Recovery limits.** This is a settings backup. It does not include website content, event logs or
+Group Policy objects. WELA refuses IIS writes for shared configuration or external logging sections
+that a local AppCmd snapshot cannot cover. Earlier changes can remain after a failure. WELA does
+not automatically roll them back. If a run is interrupted before the final record is written,
+review the plan interactively and select the Windows groups to recover matching settings. Have
+an IIS administrator review the named AppCmd backup before any manual server-wide restore.
+
+Keep the `.before` and `.after` files together in `%ProgramData%\WELA-IisAuditing`. Windows
+protects the files with machine-scoped DPAPI and directory permissions for Administrators and
+SYSTEM. Keep the matching native backup under `%SystemRoot%\System32\inetsrv\backup` when
+IIS settings changed. Retain both locations until you have verified the deployment.
 
 ### Application checks and results
 
@@ -170,8 +213,10 @@ again after configuration.
 | --- | --- | --- |
 | `Audit` | The check completed. Ordinary `[MISSING]` settings are findings to review. | A setting was blocked, unknown or unreadable. |
 | `Configure` | The selected groups passed verification, no changes were required, or the user declined. | A selected group was blocked, failed or remained incomplete. |
+| `ListBackups` | WELA listed the local backup IDs. | The backup directory was unavailable or unsafe. |
+| `Restore` | The selected settings were restored, already matched the originals, or the user declined. | Backup validation, a state check or a restore operation failed. |
 
-Both actions exit with `0` when IIS is absent and `1` for invalid arguments or missing prerequisites such as `appcmd.exe` on an IIS host.
+`Audit` and `Configure` exit with `0` when IIS is absent. Invalid arguments produce exit code `1`.
 
 Security 4663 records the key but not which value was read, and the Hayabusa rules match only
 `w3wp.exe`, `powershell.exe`, `pwsh.exe` and `reg.exe`. These settings make the events and log lines
@@ -183,7 +228,7 @@ Windows services the .NET component, so run `iis-auditing` again after updates.
 Server 2022 and 2025 runners under Windows PowerShell 5.1 and PowerShell 7. That test installs IIS
 with ASP.NET 4.x, removes the prerequisites, runs `Audit` and `Configure` twice, collects the
 Security 4663 events from reading a WinSxS `default.aspx` and querying `AutoGenKeys` and the W3C log
-line for a short-name request, and then restores everything it changed.
+line for a short-name request, and exercises the public restore command before fixture cleanup.
 
 #### `iis-auditing` command examples
 Check what is missing:

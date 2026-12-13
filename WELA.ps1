@@ -2522,12 +2522,13 @@ function Test-WelaIisScopeCompliant {
 function Get-WelaIisBackupDirectory {
     # ProgramData permits ordinary users to create subdirectories. Create with the
     # final ACL atomically and reject a pre-created directory we cannot trust.
-    param([switch]$Create)
+    param([switch]$Create, [switch]$AllowMissing)
     $path = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'WELA-IisAuditing'
     $directory = [IO.DirectoryInfo]::new($path)
     $acl = [Security.AccessControl.DirectorySecurity]::new()
     $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
     if (-not $directory.Exists) {
+        if ($AllowMissing -and -not (Test-Path -LiteralPath $path -ErrorAction Stop)) { return }
         if (-not $Create) { throw "No WELA IIS backup directory found at $path." }
         if ($PSVersionTable.PSEdition -eq 'Desktop') { $directory.Create($acl) }
         else { [IO.FileSystemAclExtensions]::Create($directory, $acl) }
@@ -2552,23 +2553,33 @@ function Write-WelaIisBackupFile {
     $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.iis-auditing.v1.$Id.$Stage")
     Add-Type -AssemblyName System.Security
     $bytes = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($json), $entropy, 'LocalMachine')
-    $file = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
-    try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
-    if ((Read-WelaIisBackupFile $Id $Stage -Raw) -cne $json) { throw "Backup verification failed for $path." }
+    # Publish only a verified complete file. A crash leaves at most an ignored
+    # .pending file and cannot turn an interrupted run into a corrupt receipt.
+    $temp = "$path.pending"
+    $file = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+    try {
+        try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+        if ((Read-WelaIisBackupFile $Id $Stage -VerifyPending) -cne $json) { throw "Backup verification failed for $path." }
+        [IO.File]::Move($temp, $path)
+    } catch {
+        [IO.File]::Delete($temp)
+        throw
+    }
 }
 
 function Read-WelaIisBackupFile {
-    param([string]$Id, [ValidateSet('before','after')]$Stage, [switch]$Raw)
+    param([string]$Id, [ValidateSet('before','after')]$Stage, [switch]$VerifyPending)
     $ErrorActionPreference = 'Stop'
     if ($Id -cnotmatch $script:WelaIisBackupPattern) { throw 'Invalid IIS backup ID.' }
     $path = Join-Path (Get-WelaIisBackupDirectory) "$Id.$Stage"
+    if ($VerifyPending) { $path += '.pending' }
     if ($Stage -eq 'after' -and -not (Test-Path -LiteralPath $path)) { return }
     if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing a redirected backup at $path." }
     $entropy = [Text.Encoding]::UTF8.GetBytes("WELA.iis-auditing.v1.$Id.$Stage")
     Add-Type -AssemblyName System.Security
     $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($path), $entropy, 'LocalMachine')
     $json = [Text.Encoding]::UTF8.GetString($bytes)
-    if ($Raw) { return $json }
+    if ($VerifyPending) { return $json }
     return (ConvertFrom-Json -InputObject $json)
 }
 
@@ -2612,7 +2623,7 @@ function Get-WelaIisConfigFingerprint {
 function New-WelaIisBackup {
     param($Plan, [string[]]$Control)
     $ErrorActionPreference = 'Stop'
-    $id = 'WELA-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $id = 'WELA-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture) + '-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
     $items = @()
     $policy = $Plan.AuditPolicy
     if ($Control -contains 'AuditPolicy' -and -not $policy.Error -and $policy.Precedence.State -ne 'Unknown') {
@@ -2746,9 +2757,18 @@ function Restore-WelaIisBackup {
             Write-Host '[WARN] AppCmd restore stops IIS and reverts the server-wide IIS configuration. Schedule a maintenance window.' -ForegroundColor Yellow
         }
         Write-Host '[WARN] Restoring previous settings may reduce audit coverage.' -ForegroundColor Yellow
-        if (-not $Auto -and (Read-Host 'Restore these settings? (y/N)') -ne 'y') {
-            Write-Host 'Restore cancelled. Nothing was changed.'
-            return $true
+        if (-not $Auto) {
+            if ((Read-Host 'Restore these settings? (y/N)') -ne 'y') {
+                Write-Host 'Restore cancelled. Nothing was changed.'
+                return $true
+            }
+            # Consent may take minutes. Check the entire plan again before even
+            # the first write, especially before the disruptive IIS restore.
+            foreach ($item in $items) {
+                if ((Test-WelaIisRestoreRequired $item $Id) -ne ($pending -contains $item)) {
+                    throw 'The restore plan changed during confirmation. Review it again.'
+                }
+            }
         }
         foreach ($item in $pending) {
             if (-not (Test-WelaIisRestoreRequired $item $Id)) { continue }
@@ -3167,7 +3187,8 @@ switch ($Cmd.ToLower()) {
         }
         if ($iisAction -eq 'ListBackups') {
             try {
-                $directory = Get-WelaIisBackupDirectory
+                $directory = Get-WelaIisBackupDirectory -AllowMissing
+                if (-not $directory) { Write-Host 'No local IIS auditing backups yet.'; return }
                 $ids = @(Get-ChildItem -LiteralPath $directory -File -Filter '*.before' -ErrorAction Stop |
                     Where-Object { $_.BaseName -cmatch $WelaIisBackupPattern } | Sort-Object Name -Descending)
                 Write-Host "Backup IDs in $directory (UTC, newest first):"
