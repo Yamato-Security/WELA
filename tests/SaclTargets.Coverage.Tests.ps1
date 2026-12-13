@@ -36,11 +36,11 @@ Assert (@($optional | Where-Object { $_.Group -eq 'noisy' -and $_.Path -like '*\
 Assert (@($standard | Where-Object { $_.Path -like '*\ScreenConnect\App_Extensions' -and $_.Mask -eq 6 }).Count -eq 2) 'Both extension folders cover WriteData and AppendData.'
 Assert (@($optional | Where-Object { $_.Path -like '*\Default\Login Data' -and $_.Group -eq 'noisy' }).Count -eq 3) 'Chromium logins are opt-in.'
 Assert (@($standard | Where-Object { $_.Path -like '*\TaskCache*' -or $_.Path -like '*\User Shell Folders' }).Count -eq 0) 'Task cache and shell-folder activity are opt-in.'
-$profile = [pscustomobject]@{ Sid = 'S-1-5-21-1234'; Path = 'C:\Users\Example'; Loaded = $false }
+$userProfile = [pscustomobject]@{ Sid = 'S-1-5-21-1234'; Path = 'C:\Users\Example'; Loaded = $false }
 $userKey = $all | Where-Object { $_.Key -eq 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' }
-$offline = Get-WelaSaclObjects $userKey $profile
+$offline = Get-WelaSaclObjects $userKey $userProfile
 Assert ($offline.Status -eq 'Offline') 'Verification skips unloaded hives.'
-$loaded = Get-WelaSaclObjects $userKey $profile $profile.Sid
+$loaded = Get-WelaSaclObjects $userKey $userProfile $userProfile.Sid
 Assert ($loaded.NativeName -eq 'USERS\S-1-5-21-1234\Software\Microsoft\Windows\CurrentVersion\Run') 'Loaded hives use the correct per-user registry view.'
 foreach ($unsafe in '\\server\share\profile','C:\folder\..\parent','C:\file:ads') {
     $blocked = $false
@@ -74,6 +74,8 @@ function ServiceState {
     (Get-WelaSaclRuleResults $service $serviceObject $policies $serviceMap).SaclStatus
 }
 Assert ((ServiceState) -eq 'Ready') 'Service read access requires READ_CONTROL.'
+Assert ((Get-WelaSaclRuleResults $service $serviceObject $policies $serviceMap).PolicyGuid -eq $WelaIisRegistryGuid) 'A registry 4663 belongs only to Registry.'
+Assert (($results | Where-Object Id -like '04e3d0d*').PolicyGuid -eq $WelaIisFileSystemGuid) 'A file 4663 belongs only to File System.'
 $serviceObject.SuccessMask = 2
 Assert ((ServiceState) -eq 'Missing') 'Registry writes alone do not cover service reads.'
 $serviceObject.SuccessMask = 0x20000
@@ -92,7 +94,9 @@ $blue = $rules | Where-Object id -like '21ead34*'
 $blueMap = $map | Where-Object Id -eq $blue.id
 Assert ((Get-WelaSaclRuleResults $blue @() $policies $blueMap).SaclStatus -eq 'ManualReview') 'No file or share evidence is assumed.'
 $policies.DetailedFileShare = 'Success'
-Assert ((Get-WelaSaclRuleResults $blue @() $policies $blueMap).SaclStatus -eq 'Alternative') 'The independent 5145 selection remains usable.'
+$alternative = Get-WelaSaclRuleResults $blue @() $policies $blueMap
+Assert ($alternative.SaclStatus -eq 'Alternative') 'The independent 5145 selection remains usable.'
+Assert ($alternative.PolicyGuid -eq '0CCE9244-69AE-11D9-BED3-505054503030') 'Only Detailed File Share receives credit for the 5145 branch.'
 Assert ((Get-WelaSaclRuleResults $service @() $policies @()).SaclStatus -eq 'Unmapped') 'An unreviewed rule is never presumed covered.'
 $cached = Get-WelaSaclReport $rules -UseCached
 Assert (@($cached.Rules | Where-Object SaclStatus -ne 'Unknown').Count -eq 0) 'Cached mode never inspects or credits live SACLs.'

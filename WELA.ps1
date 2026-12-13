@@ -33,6 +33,7 @@ class WELA {
     static [array] $Levels = @('critical', 'high', 'medium', 'low', 'informational')
     [string] $Category
     [string] $SubCategory
+    [string] $PolicyGuid = ""
     [string] $CurrentSetting = ""
     [array] $Rules
     [hashtable] $RulesCount
@@ -382,6 +383,7 @@ function BuildAuditResult {
                 $setting.volume,
                 $setting.note
         )
+        $auditResult[-1].PolicyGuid = $item.select.guid
     }
 
     # どのカテゴリにも該当しなかったルールを取りこぼさない。
@@ -415,13 +417,9 @@ function BuildAuditResult {
 # from this path. A cached auditpol report cannot establish a live object's SACL.
 function Get-WelaSaclPolicies {
     $policies = @{}
-    $ids = @{
-        Registry = $script:WelaIisRegistryGuid; FileSystem = $script:WelaIisFileSystemGuid
-        DetailedFileShare = '0CCE9244-69AE-11D9-BED3-505054503030'
-    }
-    foreach ($name in $ids.Keys) {
+    foreach ($name in $script:WelaSaclPolicyGuids.Keys) {
         try {
-            $mask = Get-WelaIisAuditPolicyMask $ids[$name]
+            $mask = Get-WelaIisAuditPolicyMask $script:WelaSaclPolicyGuids[$name]
             $policies[$name] = if ($mask -band 1) { 'Success' } elseif ($mask -band 2) { 'FailureOnly' } else { 'Off' }
         } catch { $policies[$name] = 'Unknown' }
     }
@@ -461,11 +459,11 @@ function Get-WelaSaclObservations {
     $definitions = @(Get-WelaSaclDefinitions $Config -IncludeNoisy -Inspect)
     Read-WelaSaclObjects (Get-WelaSaclObjects $definitions) $Policies
     $perUser = @($definitions | Where-Object User)
-    foreach ($profile in @(Get-WelaUserProfiles)) {
+    foreach ($userProfile in @(Get-WelaUserProfiles)) {
         # Default is a template, never a logged-on principal.
-        if ($profile.Sid -eq 'DEFAULT') { continue }
-        $root = if ($profile.Loaded) { $profile.Sid } else { '' }
-        Read-WelaSaclObjects (Get-WelaSaclObjects $perUser $profile $root) $Policies
+        if ($userProfile.Sid -eq 'DEFAULT') { continue }
+        $root = if ($userProfile.Loaded) { $userProfile.Sid } else { '' }
+        Read-WelaSaclObjects (Get-WelaSaclObjects $perUser $userProfile $root) $Policies
     }
 
     # The separate iis-auditing command owns these dynamic, versioned objects.
@@ -510,6 +508,7 @@ function Get-WelaSaclRuleResults {
         $m = $byId[$rule.id]
         $status = 'Unknown'
         $why = $Unavailable
+        $policyGuid = $null
         $missing = [Collections.Generic.List[string]]::new()
         $present = 0
         $absent = 0
@@ -522,6 +521,7 @@ function Get-WelaSaclRuleResults {
         } elseif ($m.AlternateEvent -eq '5145' -and $rule.event_ids -contains '5145' -and $Policies.DetailedFileShare -eq 'Success') {
             # BlueSky has an independent OR branch for 5145 that needs no object SACL.
             $status = 'Alternative'
+            $policyGuid = $script:WelaSaclPolicyGuids.DetailedFileShare
             $why = 'Detailed File Share success auditing supplies the alternative Security 5145 branch only.'
         } elseif (-not $m.Targets) {
             $status = 'ManualReview'
@@ -546,7 +546,10 @@ function Get-WelaSaclRuleResults {
                         $missing.Add("$($row.Kind) success auditing disabled")
                         continue
                     }
-                    if (Test-WelaAuditRulePresent $row $m.Rights) { $present++ }
+                    if (Test-WelaAuditRulePresent $row $m.Rights) {
+                        $present++
+                        $policyGuid = $script:WelaSaclPolicyGuids[$row.Kind]
+                    }
                     else { $missing.Add("Missing $($m.Rights) on $($row.Object)") }
                 }
             }
@@ -564,7 +567,7 @@ function Get-WelaSaclRuleResults {
         [pscustomobject]@{
             Id = $rule.id; Title = $rule.title; SourceStatus = $m.SourceStatus; SaclStatus = $status; SaclReason = $why
             Verified = $present; Absent = $absent; Unverified = $missing.Count
-            Rights = $m.Rights; Targets = $m.Targets
+            Rights = $m.Rights; Targets = $m.Targets; PolicyGuid = $policyGuid
         }
     }
 }
@@ -614,8 +617,8 @@ function Invoke-WelaSaclAuditing {
     if ($OutType -eq 'csv' -and -not $report.Problem) {
         $targetCsv = Join-Path $script:ScriptRoot 'WELA-Sacl-Targets.csv'
         $ruleCsv = Join-Path $script:ScriptRoot 'WELA-Sacl-Rules.csv'
-        $report.Objects | Export-Csv -LiteralPath $targetCsv -NoTypeInformation -Encoding UTF8
-        $report.Rules | Export-Csv -LiteralPath $ruleCsv -NoTypeInformation -Encoding UTF8
+        $report.Objects | Export-Csv -LiteralPath $targetCsv -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+        $report.Rules | Export-Csv -LiteralPath $ruleCsv -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
         Write-Host "SACL reports saved to $targetCsv and $ruleCsv"
     } else {
         foreach ($row in $report.Objects) {
@@ -623,7 +626,7 @@ function Invoke-WelaSaclAuditing {
         }
     }
     Write-WelaSaclSummary $report
-    if ($report.Problem -or @($report.Objects | Where-Object Sacl -eq 'Unknown').Count) { return 1 }
+    if ($report.Problem -or @($report.Objects | Where-Object { $_.Sacl -eq 'Unknown' -or $_.Policy -eq 'Unknown' }).Count) { return 1 }
     return 0
 }
 
@@ -675,9 +678,9 @@ function AuditLogSetting {
     # Apply this after the general any-subcategory fallback. File System success
     # alone must never enable a rule that needs registry access, or vice versa.
     $saclRules = @(Get-WelaSaclRules $all_rules)
+    $byId = @{}
     if ($saclRules.Count) {
         $report = Get-WelaSaclReport $saclRules -UseCached:$debug
-        $byId = @{}
         foreach ($item in $report.Rules) { $byId[$item.Id] = $item }
         foreach ($rule in $saclRules) {
             $item = $byId[$rule.id]
@@ -700,7 +703,12 @@ function AuditLogSetting {
     $auditResult | ForEach-Object {
         $_ | Add-Member -MemberType NoteProperty -Name RuleCount -Value 0
         $_.RuleCount = ($_.Rules | Measure-Object).Count
-        $usable = @($_.Rules | Where-Object { $_.applicable }).Count
+        # Security 4656/4663 are shared by several subcategories. Only the
+        # verified policy can supply this rule, even when another one is on.
+        $policyGuid = $_.PolicyGuid
+        $usable = @($_.Rules | Where-Object {
+            $_.applicable -and (-not $byId.ContainsKey($_.id) -or $byId[$_.id].PolicyGuid -eq $policyGuid)
+        }).Count
         $_ | Add-Member -NotePropertyName UsableRuleCount -NotePropertyValue $usable
         $_ | Add-Member -MemberType NoteProperty -Name RuleCountByLevel -Value ""
         $ruleCounts = ""
@@ -720,8 +728,11 @@ function AuditLogSetting {
 
     if ($outType -eq "std") {
         $auditResult | Group-Object -Property Category | ForEach-Object {
-            $enabledCount = ($_.Group | Measure-Object UsableRuleCount -Sum).Sum
-            $disabledCount = ($_.Group | Measure-Object RuleCount -Sum).Sum - $enabledCount
+            # Count a rule only once in a category, even when a shared event
+            # ID lists it against multiple policy GUIDs.
+            $categoryRules = @($_.Group | Select-Object -ExpandProperty Rules | Sort-Object id -Unique)
+            $enabledCount = @($categoryRules | Where-Object { $_.applicable }).Count
+            $disabledCount = $categoryRules.Count - $enabledCount
             $out = ""
             $color = ""
             if (@($_.Group | Where-Object { $_.Rules.Count -gt 0 }).Count -eq 0) {
@@ -1881,21 +1892,21 @@ function Test-WelaLocalSaclPath {
 }
 
 function Get-WelaSaclObjects {
-    param($Definitions, $Profile, [string]$UserRoot)
+    param($Definitions, $userProfile, [string]$UserRoot)
     $serviceNames = $null
     foreach ($def in $Definitions) {
-        if ($def.User -ne [bool]$Profile) { continue }
+        if ($def.User -ne [bool]$userProfile) { continue }
         $state = ''
         $detail = ''
         $names = @()
         if ($def.Kind -eq 'Registry') {
             if (-not [Environment]::Is64BitOperatingSystem -and $def.Path -match '\\Wow6432Node\\') { continue }
-            if ($Profile) {
+            if ($userProfile) {
                 $names = @("USERS\$UserRoot\$($def.Path)")
                 if (-not $UserRoot) {
                     $state = 'Offline'
                     $detail = 'The user hive is not loaded. Read-only auditing never mounts it.'
-                    $names = @("USERS\$($Profile.Sid)\$($def.Path)")
+                    $names = @("USERS\$($userProfile.Sid)\$($def.Path)")
                 }
             } else { $names = @($def.Path -replace '^HKLM:\\','MACHINE\') }
             # Expand only the service-name segment. Classes\* is a literal registry key.
@@ -1912,13 +1923,13 @@ function Get-WelaSaclObjects {
                 } catch { $state = 'Unknown'; $detail = $_.Exception.Message }
             }
         } else {
-            $path = if ($Profile) { "$($Profile.Path)\$($def.Path)" } else { [Environment]::ExpandEnvironmentVariables($def.Path) }
+            $path = if ($userProfile) { "$($userProfile.Path)\$($def.Path)" } else { [Environment]::ExpandEnvironmentVariables($def.Path) }
             if ($path -match '%ProgramFiles\(x86\)%' -and -not [Environment]::Is64BitOperatingSystem) { continue }
             $names = @($path)
             # Only expand the single Firefox profile-directory component, never a
             # wildcard supplied by a profile name or a recursive file pattern.
-            if ($Profile -and $def.Path -match '^(AppData\\Roaming\\Mozilla\\Firefox\\Profiles)\\\*\\([^\\*?]+)$') {
-                $parent = "$($Profile.Path)\$($Matches[1])"
+            if ($userProfile -and $def.Path -match '^(AppData\\Roaming\\Mozilla\\Firefox\\Profiles)\\\*\\([^\\*?]+)$') {
+                $parent = "$($userProfile.Path)\$($Matches[1])"
                 $leaf = $Matches[2]
                 try {
                     if (-not (Test-WelaLocalSaclPath $parent)) { throw 'Expected a directory.' }
@@ -2246,6 +2257,11 @@ function Get-WelaUserProfiles {
 # ---------------------------------------------------------------------------------------------
 $WelaIisFileSystemGuid = '0CCE921D-69AE-11D9-BED3-505054503030'
 $WelaIisRegistryGuid   = '0CCE921E-69AE-11D9-BED3-505054503030'
+$WelaSaclPolicyGuids = @{
+    Registry = $WelaIisRegistryGuid
+    FileSystem = $WelaIisFileSystemGuid
+    DetailedFileShare = '0CCE9244-69AE-11D9-BED3-505054503030'
+}
 $WelaIisEveryone       = 'S-1-1-0'
 $WelaIisBackupPattern  = '\AWELA-[0-9]{8}-[0-9]{6}-[a-f0-9]{12}\z'
 # c-uri is cs-uri-stem plus cs-uri-query. The IIS2Bleed rules also match sc-status, sc-substatus

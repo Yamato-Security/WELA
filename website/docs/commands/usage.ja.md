@@ -1,7 +1,7 @@
 # コマンド使用例
 ## audit-settings
 `audit-settings`コマンドは、Windowsイベントログ監査ポリシー設定を評価し、[Yamato Security](https://github.com/Yamato-Security/EnableWindowsLogSettings)、[Microsoft(Sever/Client)](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/audit-policy-recommendations)、[Australian Signals Directorate (ASD)](https://www.cyber.gov.au/resources-business-and-government/maintaining-devices-and-systems/system-hardening-and-administration/system-monitoring/windows-event-logging-and-forwarding)の推奨設定と比較します。
-`RuleCount`はカテゴリに関連付けられたルール数、`UsableRuleCount`は現在利用可能なルール数です。セキュリティログのオブジェクトアクセスに関するルールは、`UsableRules.csv`と`UnusableRules.csv`の`SourceStatus`、`SaclStatus`、`SaclReason`で確認できます。現状の集計には対象の監査設定を確認できたルールと独立した別の検知条件が有効なルールを含め、非推奨・未対応のルールは除外します。`-Debug`では保存したポリシーを使い、実機のSACLは確認不能とします。理想状態のNavigatorレイヤーはポリシーに基づく試算です。
+`RuleCount`はカテゴリに関連付けられたルール数、`UsableRuleCount`はそのサブカテゴリで現在利用可能なルール数です。イベント4663はファイルシステムの監査でも記録されますが、レジストリへのアクセスを検知するルールはレジストリにのみ加算します。カテゴリの合計では同じルールIDを一度だけ数えます。セキュリティログのオブジェクトアクセスに関するルールは、`UsableRules.csv`と`UnusableRules.csv`の`SourceStatus`、`SaclStatus`、`SaclReason`で確認できます。現状の集計には対象の監査設定を確認できたルールと独立した別の検知条件が有効なルールを含め、非推奨・未対応のルールは除外します。`-Debug`では保存したポリシーを使い、実機のSACLは確認不能とします。理想状態のNavigatorレイヤーはポリシーに基づく試算です。
 
 #### `audit-settings` command examples
 YamatoSecurityの推奨設定でチェックし、CSV形式で保存する:
@@ -61,7 +61,7 @@ Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
 ```
 
 - `WELA-Sacl-Targets.csv`には対象オブジェクト、必要な権限、成功・失敗の監査マスク、成功監査の設定を出力します。`Missing`は監査エントリの不足、`Absent`は対象が存在しない状態、`Offline`はユーザーハイブが読み込まれていない状態、`Unknown`は確認できなかった状態です。ひな型であるDefaultプロファイルは判定に含めません。
-- `WELA-Sacl-Rules.csv`には各ルールの対象、必要な権限、制約を出力します。`Ready`は該当サブカテゴリの成功監査と、実在する対象の監査起点に必要な`Everyone`のエントリを確認できた状態です。`Partial`は対象の一部だけを確認できた場合や、ルールとの対応付けに制約がある場合です。`PolicyDisabled`には失敗のみの監査も含みます。`ManualReview`は不特定のパスやプロセスなど個別の確認が必要なルール、`Unmapped`は新規またはメタデータが変わったルールです。`Alternative`はSecurity 5145など、別の条件で検知できることを示します。
+- `WELA-Sacl-Rules.csv`には各ルールの対象、必要な権限、制約を出力します。`PolicyGuid`は確認済みのアクセスまたは代替イベントに対応する監査サブカテゴリのGUIDです。`Ready`は該当サブカテゴリの成功監査と、実在する対象の監査起点に必要な`Everyone`のエントリを確認できた状態です。`Partial`は対象の一部だけを確認できた場合や、ルールとの対応付けに制約がある場合です。`PolicyDisabled`には失敗のみの監査も含みます。`ManualReview`は不特定のパスやプロセスなど個別の確認が必要なルール、`Unmapped`は新規またはメタデータが変わったルールです。`Alternative`はSecurity 5145など、別の条件で検知できることを示します。
 - フォルダーとファイルへの継承は個別に確認します。継承を保護した子オブジェクト、アプリケーションのバージョン、フォルダーリダイレクト、ユーザー別ポリシー、実際のイベントのフィールドなどにより検知できない場合があります。無害な操作を行い、セキュリティログに想定したイベントが記録されることを確認してください。たとえば[4657](https://learn.microsoft.com/ja-jp/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4657)では`SetValue`が重要です。サービスの読み取りを検知する[4663](https://learn.microsoft.com/ja-jp/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4663)のルールは`ReadPermissions`（`READ_CONTROL`）を必要とします。
 - 監査エントリが不足していても確認が完了すれば終了コードは0です。確認できない対象や引数の誤りがあると1になります。過去のCSVと取り違えないように画面のメッセージを確認し、パスやユーザー識別子を含むレポートは安全に管理してください。
 

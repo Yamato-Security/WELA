@@ -2,7 +2,9 @@
 ## audit-settings
 The `audit-settings` command checks the Windows event log audit policy settings and compares them with the recommended settings from [Yamato Security](https://github.com/Yamato-Security/EnableWindowsLogSettings), [Microsoft(Sever/Client)](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/audit-policy-recommendations), and [Australian Signals Directorate (ASD)](https://www.cyber.gov.au/resources-business-and-government/maintaining-devices-and-systems/system-hardening-and-administration/system-monitoring/windows-event-logging-and-forwarding).
 `RuleCount` counts rules associated with the category. `UsableRuleCount` counts those currently
-usable. For Security object-access rules, check `SourceStatus`, `SaclStatus` and `SaclReason` in
+usable in that subcategory. For example, a Registry rule using event 4663 only counts under Registry,
+even though File System can also generate 4663. Category totals count each rule ID once.
+For Security object-access rules, check `SourceStatus`, `SaclStatus` and `SaclReason` in
 `UsableRules.csv` and `UnusableRules.csv`. Only verified targets or an independent event path
 count toward current coverage. Deprecated and unsupported object-access rules are excluded.
 `-Debug` uses cached policy data and marks live SACL coverage unknown. The ideal Navigator
@@ -101,6 +103,7 @@ Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
   `Absent` means the object does not exist. `Offline` indicates an unloaded user hive. `Unknown` means
   WELA could not complete the inspection. The Default template does not represent a logged-on user.
 - `WELA-Sacl-Rules.csv` links each candidate rule to its targets, rights and limitations.
+  `PolicyGuid` identifies the audit subcategory that supplied the verified access or alternative event.
   `Ready` requires success auditing in the correct subcategory and matching `Everyone` entries at the
   installed target roots. `Partial` flags a limited mapping or a mix of covered and unverified targets.
   `PolicyDisabled` includes failure-only policy. `ManualReview` covers arbitrary paths and other

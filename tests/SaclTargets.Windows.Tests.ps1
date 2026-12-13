@@ -118,7 +118,7 @@ $check | Set-Content -LiteralPath (Join-Path $root 'sacl-auditing.txt') -Encodin
 Assert ($check -match 'SACL reports saved' -and $check -notmatch '\[ERROR\]') "Verification produces reports: $check"
 $targetRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Targets.csv'))
 $ruleRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Rules.csv'))
-$blocked = @($targetRows | Where-Object Sacl -eq 'Unknown')
+$blocked = @($targetRows | Where-Object { $_.Sacl -eq 'Unknown' -or $_.Policy -eq 'Unknown' })
 Assert ($checkExit -eq [int]($blocked.Count -gt 0)) 'The exit code distinguishes blocked inspection from missing entries.'
 $afterControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
 $afterMounts = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like 'WELA_*' })
@@ -131,6 +131,58 @@ Assert (@($targetRows | Where-Object { $_.Group -eq 'noisy' -and $_.Key -like '*
 Assert (@($ruleRows | Where-Object { $_.Id -like 'd190940*' -and $_.SaclStatus -eq 'Missing' }).Count -eq 1) 'The read rule is not credited for service writes.'
 Write-Host "Read-only check: $($targetRows.Count) targets, $($ruleRows.Count) rules, $($blocked.Count) blocked reads."
 $ruleRows | Group-Object SaclStatus | Select-Object Count,Name | Format-Table | Out-String | Write-Host
+
+# Recheck the public baseline command, including the OR fallback for shared event IDs.
+$baselineLog = & $engine -NoLogo -NoProfile -NonInteractive -File $wela audit-settings -Baseline YamatoSecurity -OutType table 2>&1 | Out-String
+$baselineExit = $LASTEXITCODE
+$baselineLog | Set-Content -LiteralPath (Join-Path $root 'audit-settings.txt') -Encoding UTF8
+Assert ($baselineExit -eq 0 -and $baselineLog -match 'Audit check result saved') 'The baseline audit exports the real report.'
+$usable = @(Import-Csv (Join-Path $repo 'UsableRules.csv') | Where-Object SaclStatus)
+$unusable = @(Import-Csv (Join-Path $repo 'UnusableRules.csv') | Where-Object SaclStatus)
+Assert (($usable.Count + $unusable.Count) -eq $ruleRows.Count) 'The two exports account for every object access rule.'
+Assert (-not @($usable | Where-Object { $_.SaclStatus -notin 'Ready','Alternative' -or $_.SourceStatus -in 'unsupported','deprecated' }).Count) 'UsableRules includes only verified, supported rules.'
+Assert (@($usable | Where-Object title -like '*Netsh*').Count -gt 0) 'Netsh is usable under the baseline.'
+Assert (@($unusable | Where-Object { $_.id -like 'd190940*' -and $_.SaclStatus -eq 'Missing' }).Count -eq 1) 'Enabling both subcategories cannot hide a missing read entry.'
+$baselineRows = @(Import-Csv (Join-Path $repo 'WELA-Audit-Result.csv'))
+$sourceRules = @(Get-Content -LiteralPath (Join-Path $repo 'config/security_rules.json') -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ })
+# A shared 4663 ID must never give Kernel Object credit for a Registry or File System rule.
+$kernel = @($baselineRows | Where-Object SubCategory -eq 'Kernel Object')
+$kernelIds = @($sourceRules | Where-Object { $_.subcategory_guids -contains '0CCE921F-69AE-11D9-BED3-505054503030' } | ForEach-Object { $_.id })
+$otherKernel = @(Import-Csv (Join-Path $repo 'UsableRules.csv') | Where-Object { -not $_.SaclStatus -and $_.id -in $kernelIds })
+Assert ($kernel.Count -eq 1 -and [int]$kernel[0].UsableRuleCount -eq $otherKernel.Count) 'Kernel Object receives no credit for unrelated SACL rules.'
+Write-Host "Audit exports: $($usable.Count) usable, $($unusable.Count) unavailable object access rules."
+
+# Exercise the CLI switch with an isolated key instead of turning on every busy
+# service, browser and profile target on the runner.
+$mini = Join-Path $root 'fixture-codex'
+$null = New-Item -ItemType Directory -Path (Join-Path $mini 'config') -Force
+$fixtureScript = Join-Path $mini 'WELA.ps1'
+Copy-Item -LiteralPath $wela -Destination $fixtureScript
+$subKey = 'SOFTWARE\WelaSacl-' + [guid]::NewGuid().ToString('N')
+$missingKey = $subKey + '-absent'
+@{
+    registry = @(); files = @(); user_files = @(); user_registry = @(); user_registry_existing = @()
+    registry_existing = @(@{ path = "HKLM:\$missingKey"; rights = @('SetValue'); inherit = $false })
+    noisy = @{
+        registry_existing = @(
+            @{ path = "HKLM:\$subKey"; rights = @('ReadPermissions'); inherit = $false }
+            @{ path = "HKLM:\$missingKey"; rights = @('ReadPermissions'); inherit = $false }
+        )
+        user_registry_existing = @(); user_files = @()
+    }
+} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $mini 'config/audit_sacl_targets.json') -Encoding UTF8
+[Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($subKey).Close()
+try {
+    $null = Run 'fixture-default' $fixtureScript
+    Assert (-not @(AuditRules $subKey | Where-Object { -not $_.IsInherited }).Count) 'The optional key is untouched by default.'
+    $opt = & $engine -NoLogo -NoProfile -NonInteractive -File $fixtureScript configure-sacl -Auto -IncludeNoisy 2>&1 | Out-String
+    $opt | Set-Content -LiteralPath (Join-Path $root 'fixture-opt-in.txt') -Encoding UTF8
+    Assert ($opt -match 'Optional targets' -and $opt -notmatch '\[ERROR\]') "Opt-in reports the volume warning and completes: $opt"
+    Assert (@(AuditRules $subKey | Where-Object { -not $_.IsInherited -and ([int]$_.RegistryRights -band 0x20000) }).Count -gt 0) 'Opt-in sets the requested read right.'
+    Assert (-not (Exists $missingKey)) 'Opt-in does not create absent keys.'
+} finally {
+    [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($subKey)
+}
 
 # The user-file code path must preserve access permissions and produce a real
 # Security 4663 for a benign read. No browser or user data is accessed.
