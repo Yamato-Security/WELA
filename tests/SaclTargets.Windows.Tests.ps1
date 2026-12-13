@@ -137,7 +137,8 @@ $ruleRows | Group-Object SaclStatus | Select-Object Count,Name | Format-Table | 
 . $wela help 6>$null
 & {
     $null = Enable-WelaPrivilege -Privileges 'SeSecurityPrivilege'
-    $probe = Join-Path $root 'read-test.txt'
+    $probeName = 'wela-' + [guid]::NewGuid().ToString('N') + '.txt'
+    $probe = Join-Path $root $probeName
     Set-Content -LiteralPath $probe -Value 'probe'
     $before = (Get-Acl -LiteralPath $probe).Sddl
     $fixture = [pscustomobject]@{ files = @([pscustomobject]@{ path = $probe; inherit = $false; rights = @('ReadData'); note = 'Read probe' }) }
@@ -147,18 +148,28 @@ $ruleRows | Group-Object SaclStatus | Select-Object Count,Name | Format-Table | 
     $acl = (Get-WelaIisSaclChange $objects[0])
     Assert ($acl.Before -and $acl.Before -ceq $acl.After) 'The file audit entry is idempotent.'
     Assert ((Get-Acl -LiteralPath $probe).Sddl -eq $before) 'The owner, group and DACL remain unchanged.'
-    $start = (Get-Date).AddSeconds(-2)
-    $null = [IO.File]::ReadAllText($probe)
-    $until = (Get-Date).AddSeconds(30)
+    Assert ((Get-WelaIisAuditPolicyMask $WelaIisFileSystemGuid) -band 1) 'File System success auditing is enabled.'
+    $start = (Get-Date).AddSeconds(-5)
+    $null = [IO.File]::ReadAllBytes($probe)
+    $until = (Get-Date).AddSeconds(35)
     do {
-        Start-Sleep -Seconds 1
-        $reads = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4663; StartTime = $start } -ErrorAction SilentlyContinue | Where-Object {
+        Start-Sleep -Seconds 2
+        $records = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656,4663; StartTime = $start } -ErrorAction SilentlyContinue | ForEach-Object {
             $x = [xml]$_.ToXml()
-            $fields = @{}
+            $fields = @{ Id = $_.Id }
             foreach ($d in $x.Event.EventData.Data) { $fields[$d.Name] = [string]$d.'#text' }
-            $fields.ObjectName -eq $probe -and ([int]$fields.AccessMask -band 1)
+            if ($fields.ObjectName -like "*\$probeName") { [pscustomobject]$fields }
         })
+        # Windows may log a device name in place of the runner's drive letter.
+        $reads = @($records | Where-Object { $_.Id -eq 4663 -and [int]$_.ProcessId -eq $PID -and $_.AccessList -match '%%4416' })
     } while (-not $reads.Count -and (Get-Date) -lt $until)
+    $records | Select-Object Id,ObjectName,ProcessId,AccessMask,AccessList | Format-List | Out-String | Write-Host
+    if (-not $reads.Count) {
+        Write-Host "Probe process $PID, drive $([IO.DriveInfo]::new([IO.Path]::GetPathRoot($probe)).DriveFormat)"
+        Read-WelaIisSaclAces $objects[0] | Format-Table | Out-String | Write-Host
+        Get-WelaSaclPolicies | Out-String | Write-Host
+        Get-WelaIisPrecedence | Out-String | Write-Host
+    }
     Assert ($reads.Count -gt 0) 'The read probe generated Security 4663 with FILE_READ_DATA.'
 }
 
