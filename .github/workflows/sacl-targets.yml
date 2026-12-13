@@ -5,12 +5,14 @@ on:
     paths:
       - 'WELA.ps1'
       - 'config/audit_sacl_targets.json'
+      - 'config/audit_sacl_rules.csv'
       - 'tests/SaclTargets*'
       - '.github/workflows/sacl-targets.yml'
   pull_request:
     paths:
       - 'WELA.ps1'
       - 'config/audit_sacl_targets.json'
+      - 'config/audit_sacl_rules.csv'
       - 'tests/SaclTargets*'
       - '.github/workflows/sacl-targets.yml'
   workflow_dispatch:
@@ -42,12 +44,14 @@ jobs:
         if: matrix.engine == 'powershell'
         shell: powershell
         run: |
+          ./tests/SaclTargets.Coverage.Tests.ps1
           ./tests/SaclTargets.Tests.ps1
           ./tests/SaclTargets.Windows.Tests.ps1 -AllowDisposableAuditWrite -PreviousWelaDir "$env:RUNNER_TEMP\wela-2.2.0"
       - name: SACL target tests in PowerShell 7
         if: matrix.engine == 'pwsh'
         shell: pwsh
         run: |
+          ./tests/SaclTargets.Coverage.Tests.ps1
           ./tests/SaclTargets.Tests.ps1
           ./tests/SaclTargets.Windows.Tests.ps1 -AllowDisposableAuditWrite -PreviousWelaDir "$env:RUNNER_TEMP\wela-2.2.0"
       - name: Keep the command output and events

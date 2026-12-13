@@ -145,6 +145,123 @@ $second = Run 'repeat' $wela
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[OK\] HK' }).Count) 'A second run adds no registry audit entries.'
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[ERROR\]' }).Count) 'A second run reports no errors.'
 
+# Exercise the public read-only command and both CSVs. A protected object may
+# legitimately yield exit 1. It must still be reported as Unknown, never as covered.
+$beforeControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
+$beforeMounts = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like 'WELA_*' })
+$check = & $engine -NoLogo -NoProfile -NonInteractive -File $wela sacl-auditing -OutType csv 2>&1 | Out-String
+$checkExit = $LASTEXITCODE
+$check | Set-Content -LiteralPath (Join-Path $root 'sacl-auditing.txt') -Encoding UTF8
+Assert ($check -match 'SACL reports saved' -and $check -notmatch '\[ERROR\]') "Verification produces reports: $check"
+$targetRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Targets.csv'))
+$ruleRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Rules.csv'))
+$blocked = @($targetRows | Where-Object { $_.Sacl -eq 'Unknown' -or $_.Policy -eq 'Unknown' })
+Assert ($checkExit -eq [int]($blocked.Count -gt 0)) 'The exit code distinguishes blocked inspection from missing entries.'
+$afterControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
+$afterMounts = @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like 'WELA_*' })
+Assert (($beforeControl -join ',') -eq ($afterControl -join ',') -and ($beforeMounts -join ',') -eq ($afterMounts -join ',')) 'Inspection leaves the Control SACL and mounted hives unchanged.'
+foreach ($k in $mustStayAbsent) { Assert (-not (Exists $k)) "Verification did not create $k." }
+$netsh = @($targetRows | Where-Object Key -eq 'HKLM:\SOFTWARE\Microsoft\Netsh')
+Assert ($netsh.Count -eq 1 -and $netsh[0].Sacl -eq 'Present' -and $netsh[0].Policy -eq 'Success') 'A verified Netsh target has both policy and SACL.'
+Assert (@($ruleRows | Where-Object { $_.Title -like '*Netsh*' -and $_.SaclStatus -eq 'Ready' }).Count -gt 0) 'The verified key reaches the rule report.'
+Assert (@($targetRows | Where-Object { $_.Group -eq 'noisy' -and $_.Key -like '*\Services' -and $_.Sacl -eq 'Missing' }).Count -eq 1) 'Default configuration does not set high-volume service read auditing.'
+Assert (@($ruleRows | Where-Object { $_.Id -like 'd190940*' -and $_.SaclStatus -eq 'Missing' }).Count -eq 1) 'The read rule is not credited for service writes.'
+Write-Host "Read-only check: $($targetRows.Count) targets, $($ruleRows.Count) rules, $($blocked.Count) blocked reads."
+$ruleRows | Group-Object SaclStatus | Select-Object Count,Name | Format-Table | Out-String | Write-Host
+
+# Recheck the public baseline command, including the OR fallback for shared event IDs.
+$baselineLog = & $engine -NoLogo -NoProfile -NonInteractive -File $wela audit-settings -Baseline YamatoSecurity -OutType table 2>&1 | Out-String
+$baselineExit = $LASTEXITCODE
+$baselineLog | Set-Content -LiteralPath (Join-Path $root 'audit-settings.txt') -Encoding UTF8
+Assert ($baselineExit -eq 0 -and $baselineLog -match 'Audit check result saved') 'The baseline audit exports the real report.'
+$usable = @(Import-Csv (Join-Path $repo 'UsableRules.csv') | Where-Object SaclStatus)
+$unusable = @(Import-Csv (Join-Path $repo 'UnusableRules.csv') | Where-Object SaclStatus)
+Assert (($usable.Count + $unusable.Count) -eq $ruleRows.Count) 'The two exports account for every object access rule.'
+Assert (-not @($usable | Where-Object { $_.SaclStatus -notin 'Ready','Alternative' -or $_.SourceStatus -in 'unsupported','deprecated' }).Count) 'UsableRules includes only verified, supported rules.'
+Assert (@($usable | Where-Object title -like '*Netsh*').Count -gt 0) 'Netsh is usable under the baseline.'
+Assert (@($unusable | Where-Object { $_.id -like 'd190940*' -and $_.SaclStatus -eq 'Missing' }).Count -eq 1) 'Enabling both subcategories cannot hide a missing read entry.'
+$baselineRows = @(Import-Csv (Join-Path $repo 'WELA-Audit-Result.csv'))
+$sourceRules = @(Get-Content -LiteralPath (Join-Path $repo 'config/security_rules.json') -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ })
+# A shared 4663 ID must never give Kernel Object credit for a Registry or File System rule.
+$kernel = @($baselineRows | Where-Object SubCategory -eq 'Kernel Object')
+$kernelIds = @($sourceRules | Where-Object { $_.subcategory_guids -contains '0CCE921F-69AE-11D9-BED3-505054503030' } | ForEach-Object { $_.id })
+$otherKernel = @(Import-Csv (Join-Path $repo 'UsableRules.csv') | Where-Object { -not $_.SaclStatus -and $_.id -in $kernelIds })
+Assert ($kernel.Count -eq 1 -and [int]$kernel[0].UsableRuleCount -eq $otherKernel.Count) 'Kernel Object receives no credit for unrelated SACL rules.'
+Write-Host "Audit exports: $($usable.Count) usable, $($unusable.Count) unavailable object access rules."
+
+# Exercise the CLI switch with an isolated key instead of turning on every busy
+# service, browser and profile target on the runner.
+$mini = Join-Path $root 'fixture-codex'
+$null = New-Item -ItemType Directory -Path (Join-Path $mini 'config') -Force
+$fixtureScript = Join-Path $mini 'WELA.ps1'
+Copy-Item -LiteralPath $wela -Destination $fixtureScript
+$subKey = 'SOFTWARE\WelaSacl-' + [guid]::NewGuid().ToString('N')
+$missingKey = $subKey + '-absent'
+@{
+    # Deliberately omit all user sections. No profile or hive is needed.
+    registry_existing = @(@{ path = "HKLM:\$missingKey"; rights = @('SetValue'); inherit = $false })
+    noisy = @{
+        registry_existing = @(
+            @{ path = "HKLM:\$subKey"; rights = @('ReadPermissions'); inherit = $false }
+            @{ path = "HKLM:\$missingKey"; rights = @('ReadPermissions'); inherit = $false }
+        )
+    }
+} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $mini 'config/audit_sacl_targets.json') -Encoding UTF8
+[Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($subKey).Close()
+try {
+    $fixtureDefault = Run 'fixture-default' $fixtureScript
+    Assert (-not @(AuditRules $subKey | Where-Object { -not $_.IsInherited }).Count) 'The optional key is untouched by default.'
+    $opt = & $engine -NoLogo -NoProfile -NonInteractive -File $fixtureScript configure-sacl -Auto -IncludeNoisy 2>&1 | Out-String
+    $opt | Set-Content -LiteralPath (Join-Path $root 'fixture-opt-in.txt') -Encoding UTF8
+    Assert ($opt -match 'Optional targets' -and $opt -notmatch '\[ERROR\]') "Opt-in reports the volume warning and completes: $opt"
+    Assert (@(AuditRules $subKey | Where-Object { -not $_.IsInherited -and ([int]$_.RegistryRights -band 0x20000) }).Count -gt 0) 'Opt-in sets the requested read right.'
+    Assert (-not (Exists $missingKey)) 'Opt-in does not create absent keys.'
+    Assert (($fixtureDefault + $opt) -notmatch 'Enumerating user profiles') 'A machine-only catalog never opens offline user hives.'
+} finally {
+    [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($subKey)
+}
+
+# The user-file code path must preserve access permissions and produce a real
+# Security 4663 for a benign read. No browser or user data is accessed.
+. $wela help 6>$null
+& {
+    $null = Enable-WelaPrivilege -Privileges 'SeSecurityPrivilege'
+    $probeName = 'wela-' + [guid]::NewGuid().ToString('N') + '.txt'
+    $probe = Join-Path $root $probeName
+    Set-Content -LiteralPath $probe -Value 'probe'
+    $before = (Get-Acl -LiteralPath $probe).Sddl
+    $fixture = [pscustomobject]@{ files = @([pscustomobject]@{ path = $probe; inherit = $false; rights = @('ReadData'); note = 'Read probe' }) }
+    $objects = @(Get-WelaSaclObjects (Get-WelaSaclDefinitions $fixture))
+    Assert ($objects.Count -eq 1 -and -not $objects[0].Status) 'A local regular file can be inspected.'
+    Set-WelaSaclFiles $objects
+    $acl = (Get-WelaIisSaclChange $objects[0])
+    Assert ($acl.Before -and $acl.Before -ceq $acl.After) 'The file audit entry is idempotent.'
+    Assert ((Get-Acl -LiteralPath $probe).Sddl -eq $before) 'The owner, group and DACL remain unchanged.'
+    Assert ((Get-WelaIisAuditPolicyMask $WelaIisFileSystemGuid) -band 1) 'File System success auditing is enabled.'
+    $start = (Get-Date).AddSeconds(-5)
+    $null = [IO.File]::ReadAllBytes($probe)
+    $until = (Get-Date).AddSeconds(35)
+    do {
+        Start-Sleep -Seconds 2
+        $records = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656,4663; StartTime = $start } -ErrorAction SilentlyContinue | ForEach-Object {
+            $x = [xml]$_.ToXml()
+            $fields = @{ Id = $_.Id }
+            foreach ($d in $x.Event.EventData.Data) { $fields[$d.Name] = [string]$d.'#text' }
+            if ($fields.ObjectName -like "*\$probeName") { [pscustomobject]$fields }
+        })
+        # Windows may log a device name in place of the runner's drive letter.
+        $reads = @($records | Where-Object { $_.Id -eq 4663 -and [int]$_.ProcessId -eq $PID -and $_.AccessList -match '%%4416' })
+    } while (-not $reads.Count -and (Get-Date) -lt $until)
+    $records | Select-Object Id,ObjectName,ProcessId,AccessMask,AccessList | Format-List | Out-String | Write-Host
+    if (-not $reads.Count) {
+        Write-Host "Probe process $PID, drive $([IO.DriveInfo]::new([IO.Path]::GetPathRoot($probe)).DriveFormat)"
+        Read-WelaIisSaclAces $objects[0] | Format-Table | Out-String | Write-Host
+        Get-WelaSaclPolicies | Out-String | Write-Host
+        Get-WelaIisPrecedence | Out-String | Write-Host
+    }
+    Assert ($reads.Count -gt 0) 'The read probe generated Security 4663 with FILE_READ_DATA.'
+}
+
 $summary = foreach ($label in 'configure', 'repeat') {
     $text = Get-Content -Raw -LiteralPath (Join-Path $root "$label.txt")
     [pscustomobject]@{ Run = $label; OK = ([regex]::Matches($text, '(?m)^\[OK\]')).Count; Skipped = ([regex]::Matches($text, '(?m)^\[SKIPPED\]')).Count; Errors = ([regex]::Matches($text, '(?m)^\[ERROR\]')).Count }

@@ -4930,7 +4930,7 @@
     "title": "Suspicious Camera and Microphone Access"
   },
   {
-    "category": "registry_event",
+    "category": "registry_set",
     "channel": [
       "sec"
     ],
@@ -4938,7 +4938,7 @@
     "event_ids": [
       "4657"
     ],
-    "id": "95ca0984-3622-ee0b-d0b7-4bf861f58030",
+    "id": "f42a5a1b-6f09-0425-65b1-10d89111fcda",
     "level": "high",
     "service": "",
     "subcategory_guids": [
@@ -6968,7 +6968,7 @@
     "channel": [
       "sec"
     ],
-    "description": "Bypasses User Account Control using Event Viewer and a relevant Windows Registry modification",
+    "description": "Detects registry modifications to the mscfile shell open command key, which can be abused to bypass UAC by hijacking the Event Viewer (eventvwr.exe) registry lookup.\n",
     "event_ids": [
       "4657"
     ],
@@ -56747,5 +56747,58 @@
     ],
     "tags": [],
     "title": "Computer Account Created"
+  },
+  {
+    "category": "",
+    "channel": [
+      "sec"
+    ],
+    "description": "Detects an IIS worker process (w3wp.exe) reading the existing ASP.NET Web Administration\ndefault.aspx file from the WinSxS component store. This stock system file is used as a\ncarrier in published NemesIIS (CVE-2026-142748) exploit chains.\n",
+    "event_ids": [
+      "4663"
+    ],
+    "id": "04e3d0da-e8f4-40b1-a6db-11bc3ca5aaf5",
+    "level": "medium",
+    "service": "security",
+    "subcategory_guids": [
+      "0CCE921D-69AE-11D9-BED3-505054503030",
+      "0CCE921E-69AE-11D9-BED3-505054503030",
+      "0CCE921F-69AE-11D9-BED3-505054503030",
+      "0CCE9245-69AE-11D9-BED3-505054503030"
+    ],
+    "tags": [
+      "TA0001",
+      "T1190",
+      "cve.2026-142748",
+      "detection.emerging-threats"
+    ],
+    "title": "IIS Worker Reading ASP.NET Web Administration Page From WinSxS"
+  },
+  {
+    "category": "",
+    "channel": [
+      "sec"
+    ],
+    "description": "Detects command-line and scripting utilities reading or enumerating ASP.NET registry\nlocations that store auto-generated machine keys. This behavior was observed during\nNemesIIS (CVE-2026-142748) post-exploitation but may follow other successful IIS\ncode-execution paths.\n",
+    "event_ids": [
+      "4663"
+    ],
+    "id": "8a02565f-8de3-49f1-a0cf-9e10a797632e",
+    "level": "medium",
+    "service": "security",
+    "subcategory_guids": [
+      "0CCE921D-69AE-11D9-BED3-505054503030",
+      "0CCE921E-69AE-11D9-BED3-505054503030",
+      "0CCE921F-69AE-11D9-BED3-505054503030",
+      "0CCE9245-69AE-11D9-BED3-505054503030"
+    ],
+    "tags": [
+      "TA0006",
+      "T1552.002",
+      "cve.2026-142748",
+      "detection.emerging-threats",
+      "T1552"
+    ],
+    "title": "ASP.NET Auto-Generated Machine Key Registry Access"
   }
 ]

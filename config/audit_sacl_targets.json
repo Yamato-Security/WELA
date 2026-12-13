@@ -172,6 +172,7 @@
       "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers",
       "inherit": true,
       "rights": [
+        "SetValue",
         "CreateSubKey",
         "Delete"
       ],
@@ -181,6 +182,7 @@
       "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Browser Helper Objects",
       "inherit": true,
       "rights": [
+        "SetValue",
         "CreateSubKey",
         "Delete"
       ],
@@ -252,6 +254,7 @@
       "path": "HKLM:\\SOFTWARE\\Classes\\Protocols\\Handler",
       "inherit": true,
       "rights": [
+        "SetValue",
         "CreateSubKey",
         "Delete"
       ],
@@ -261,6 +264,7 @@
       "path": "HKLM:\\SOFTWARE\\Classes\\Protocols\\Filter",
       "inherit": true,
       "rights": [
+        "SetValue",
         "CreateSubKey",
         "Delete"
       ],
@@ -1705,6 +1709,7 @@
       "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WINEVT\\Publishers",
       "inherit": true,
       "rights": [
+        "SetValue",
         "Delete"
       ],
       "note": "Event publisher removal (Sysmon Channel Reference Deletion)"
@@ -1977,6 +1982,318 @@
         "QueryValues"
       ],
       "note": "Azure AD Connect Health monitoring agent (Azure AD Health Monitoring Agent Registry Keys Access)"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ShellServiceObjectDelayLoad",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "ShellServiceObjectDelayLoad at the CurrentVersion root"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\TelemetryController",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "AppCompat telemetry command changes"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\WBEM\\CIMOM",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "WMI anonymous callback settings"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\ODBC\\ODBCINST.INI",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "ODBC driver and setup changes"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\WOW6432Node\\ODBC\\ODBCINST.INI",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "32-bit ODBC driver and setup changes"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "System application compatibility layers"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\MSDTC\\MTxOCI",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "MSDTC Oracle library configuration"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\PowerShellCore",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "PowerShell Core logging policy"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Provisioning\\Commands",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Provisioning command changes"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\Rpc",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "RPC extended error logging"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Tracing\\SCM\\Regular",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "SCM tracing configuration"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Fax\\Device Providers",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Fax provider image changes"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Security Center\\Provider\\Av",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Security Center AV provider records"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\.NETFramework\\Security\\TrustManager\\PromptingLevel",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "ClickOnce trust prompt changes"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\WOW6432Node\\Google\\Chrome\\Extensions",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Chrome extension update URL"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Policies\\Mozilla\\Firefox\\DNSOverHTTPS",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Firefox secure DNS policy"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\HtmlHelp Author",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "System HTML Help Author location"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\HtmlHelp Author",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "32-bit HTML Help Author location"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\ContentIndex\\Language",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Content index language DLL override"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Security support provider configuration"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "RDP and Remote Assistance configuration"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\CrashControl",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "System crash dump settings"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "File system long paths policy"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\DNS\\Parameters",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "DNS plug-in DLL"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\DHCPServer\\Parameters",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "DHCP callout DLLs"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "LanmanServer shares and settings"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\BFE\\Parameters\\Policy\\Persistent\\Filter",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Persistent WFP filters"
+    },
+    {
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\wercplsupport\\Parameters",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Windows Error Reporting service parameters"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Google\\Chrome",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Chrome secure DNS setting"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\SystemCertificates\\CA\\Certificates",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Additional CA and AuthRoot stores"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\EnterpriseCertificates\\CA\\Certificates",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Additional CA and AuthRoot stores"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\SystemCertificates\\AuthRoot\\Certificates",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Additional CA and AuthRoot stores"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\EnterpriseCertificates\\AuthRoot\\Certificates",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Additional CA and AuthRoot stores"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\VSTO\\Security\\Inclusion",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Machine VSTO solution inclusion list"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Office test\\Special\\Perf",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Machine Office performance DLL"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "System Windows Subsystem for Linux installation"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\DisallowRun",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Machine DisallowRun list"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\HTMLHelp",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Machine HTML Help configuration"
+    },
+    {
+      "path": "HKLM:\\SOFTWARE\\Classes\\.wav\\OpenWithProgIds",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Audio file association changes"
     }
   ],
   "user_registry": [
@@ -2009,14 +2326,6 @@
         "Delete"
       ],
       "note": "HKCU Policies Explorer Run"
-    },
-    {
-      "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
-      "inherit": false,
-      "rights": [
-        "SetValue"
-      ],
-      "note": "Startup folder redirection (T1547.001)"
     },
     {
       "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
@@ -2409,6 +2718,150 @@
         "Delete"
       ],
       "note": "IE Explorer Bars (Internet Explorer / Common Autorun Keys Modification)"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Per-user application compatibility layers"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Per-user application paths"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Office\\16.0\\Excel\\Options",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Excel startup options"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\WAB",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Windows Address Book DLL path"
+    },
+    {
+      "key": "Software\\Winternals\\BGInfo",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "BGInfo custom fields and database"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Internet Explorer\\Main",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Internet Explorer first-run settings"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\OneDrive\\UpdateOfficeConfig",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "OneDrive UpdateRingSettingURLFromOC"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Per-user Winlogon settings"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\HtmlHelp Author",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Per-user HTML Help Author location"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\VSTO\\Security\\Inclusion",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "VSTO solution inclusion list"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Office test\\Special\\Perf",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Office performance DLL"
+    },
+    {
+      "key": "Software\\Policies\\Microsoft\\PowerShellCore",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "PowerShell Core user policy"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PackagedAppXDebug",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Debugging packaged applications"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Office\\16.0\\Outlook\\Tasks",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Outlook Tasks home page"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Office\\16.0\\Outlook\\Notes",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Outlook Notes home page"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Windows Subsystem for Linux installation"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\DisallowRun",
+      "inherit": true,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "Per-user DisallowRun list"
+    },
+    {
+      "key": "SOFTWARE\\Microsoft\\HTMLHelp",
+      "inherit": false,
+      "rights": [
+        "SetValue"
+      ],
+      "note": "HTML Help configuration"
     }
   ],
   "user_files": [
@@ -2507,8 +2960,8 @@
       "path": "%ProgramFiles(x86)%\\ScreenConnect\\App_Extensions",
       "inherit": true,
       "rights": [
-        "CreateFiles",
-        "WriteData"
+        "WriteData",
+        "AppendData"
       ],
       "note": "ScreenConnect extensions (CVE-2024-1708 - ScreenConnect Path Traversal Exploitation)"
     },
@@ -2516,10 +2969,362 @@
       "path": "%ProgramFiles%\\ScreenConnect\\App_Extensions",
       "inherit": true,
       "rights": [
-        "CreateFiles",
-        "WriteData"
+        "WriteData",
+        "AppendData"
       ],
       "note": "ScreenConnect extensions (CVE-2024-1708 - ScreenConnect Path Traversal Exploitation)"
     }
-  ]
+  ],
+  "noisy": {
+    "registry_existing": [
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services",
+        "inherit": true,
+        "rights": [
+          "ReadPermissions"
+        ],
+        "note": "Service reads (READ_CONTROL). High volume."
+      },
+      {
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache",
+        "inherit": true,
+        "rights": [
+          "SetValue",
+          "CreateSubKey",
+          "Delete"
+        ],
+        "note": "Scheduled task definitions, paths and security descriptors"
+      },
+      {
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Profile path changes"
+      },
+      {
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+        "inherit": false,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Common startup folder location"
+      },
+      {
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
+        "inherit": false,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Common startup folder redirection"
+      },
+      {
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam\\NonPackaged",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Privacy access records for webcam"
+      },
+      {
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Privacy access records for microphone"
+      }
+    ],
+    "user_registry_existing": [
+      {
+        "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
+        "inherit": false,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Startup folder redirection (T1547.001)"
+      },
+      {
+        "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "inherit": false,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Explorer visibility settings"
+      },
+      {
+        "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "User proxy and zone settings"
+      },
+      {
+        "key": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store",
+        "inherit": false,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Compatibility Assistant entries"
+      },
+      {
+        "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+        "inherit": false,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "User startup folder location"
+      },
+      {
+        "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam\\NonPackaged",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Privacy access records for webcam"
+      },
+      {
+        "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Privacy access records for microphone"
+      },
+      {
+        "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ZoneMap",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Internet security zones"
+      }
+    ],
+    "user_files": [
+      {
+        "relpath": "AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Chromium credential file reads (existing files only)"
+      },
+      {
+        "relpath": "AppData\\Local\\Google\\Chrome\\User Data\\Local State",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Chromium credential file reads (existing files only)"
+      },
+      {
+        "relpath": "AppData\\Local\\Google\\Chrome\\User Data\\Default\\Network\\Cookies",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Chromium credential file reads (existing files only)"
+      },
+      {
+        "relpath": "AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Login Data",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Chromium credential file reads (existing files only)"
+      },
+      {
+        "relpath": "AppData\\Local\\Microsoft\\Edge\\User Data\\Local State",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Chromium credential file reads (existing files only)"
+      },
+      {
+        "relpath": "AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Network\\Cookies",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Chromium credential file reads (existing files only)"
+      },
+      {
+        "relpath": "AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\Login Data",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Chromium credential file reads (existing files only)"
+      },
+      {
+        "relpath": "AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Local State",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Chromium credential file reads (existing files only)"
+      },
+      {
+        "relpath": "AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\Network\\Cookies",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Chromium credential file reads (existing files only)"
+      },
+      {
+        "relpath": "AppData\\Roaming\\Microsoft\\Teams\\Cookies",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Classic Teams cookies and local storage reads"
+      },
+      {
+        "relpath": "AppData\\Roaming\\Microsoft\\Teams\\Local Storage\\leveldb",
+        "inherit": true,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Classic Teams cookies and local storage reads"
+      },
+      {
+        "relpath": "AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\*\\cookies.sqlite",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Firefox credential and history file reads (existing profiles only)"
+      },
+      {
+        "relpath": "AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\*\\places.sqlite",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Firefox credential and history file reads (existing profiles only)"
+      },
+      {
+        "relpath": "AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\*\\key3.db",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Firefox credential and history file reads (existing profiles only)"
+      },
+      {
+        "relpath": "AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\*\\key4.db",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Firefox credential and history file reads (existing profiles only)"
+      },
+      {
+        "relpath": "AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\*\\logins.json",
+        "inherit": false,
+        "rights": [
+          "ReadData"
+        ],
+        "note": "Firefox credential and history file reads (existing profiles only)"
+      }
+    ]
+  },
+  "audit_only": {
+    "registry_existing": [
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\TimeProviders",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Time provider DLLs"
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\EventLog",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Event log paths and access settings",
+        "propagation": "NoPropagateInherit"
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\PortProxy",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Port forwarding configuration"
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\DomainProfile",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Firewall domain profile"
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\StandardProfile",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Firewall standard profile"
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\PublicProfile",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Firewall public profile"
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\Parameters",
+        "inherit": false,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Service parameters of installed services"
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\NetworkProvider",
+        "inherit": false,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Network provider keys of installed services"
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\*\\Instances",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Installed service instance configuration"
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\null\\Instance",
+        "inherit": true,
+        "rights": [
+          "SetValue"
+        ],
+        "note": "Instance data of the null service"
+      },
+      {
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters",
+        "inherit": true,
+        "rights": [
+          "SetValue",
+          "CreateSubKey"
+        ],
+        "note": "Winsock catalog changes"
+      }
+    ]
+  }
 }

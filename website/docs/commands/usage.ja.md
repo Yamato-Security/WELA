@@ -1,7 +1,7 @@
 # コマンド使用例
 ## audit-settings
 `audit-settings`コマンドは、Windowsイベントログ監査ポリシー設定を評価し、[Yamato Security](https://github.com/Yamato-Security/EnableWindowsLogSettings)、[Microsoft(Sever/Client)](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/audit-policy-recommendations)、[Australian Signals Directorate (ASD)](https://www.cyber.gov.au/resources-business-and-government/maintaining-devices-and-systems/system-hardening-and-administration/system-monitoring/windows-event-logging-and-forwarding)の推奨設定と比較します。
-RuleCountは、そのカテゴリ内のイベントを検出できる[Sigmaルール](https://github.com/SigmaHQ/sigma)の数を示します。
+`RuleCount`はカテゴリに関連付けられたルール数、`UsableRuleCount`はそのサブカテゴリで現在利用可能なルール数です。イベント4663はファイルシステムの監査でも記録されますが、レジストリへのアクセスを検知するルールはレジストリにのみ加算します。カテゴリの合計では同じルールIDを一度だけ数えます。セキュリティログのオブジェクトアクセスに関するルールは、`UsableRules.csv`と`UnusableRules.csv`の`SourceStatus`、`SaclStatus`、`SaclReason`で確認できます。現状の集計には対象の監査設定を確認できたルールと独立した別の検知条件が有効なルールを含め、非推奨・未対応のルールは除外します。`-Debug`では保存したポリシーを使い、実機のSACLは確認不能とします。理想状態のNavigatorレイヤーはポリシーに基づく試算です。
 
 #### `audit-settings` command examples
 YamatoSecurityの推奨設定でチェックし、CSV形式で保存する:
@@ -47,8 +47,28 @@ Australian Signals Directorateの推奨設定を自動で適用する:
 ./WELA.ps1 configure -Baseline ASD -auto
 ```
 
+## sacl-auditing
+
+**設定の前後に実行**し、必要なイベントが記録される条件を確認します。システムアクセス制御リスト（SACL）は、どのオブジェクトに対するどの操作を監査するかを定めます。たとえば、レジストリの監査を有効にしても、対象キーに値の変更を監査するエントリがなければ、その変更は記録されません。
+
+管理者権限で64ビット版のPowerShellを起動します。1行目は結果を画面に表示し、2行目はWELAのフォルダーに2つのCSVを保存します。監査ポリシーやSACLの変更、ブラウザーファイルの内容の読み取り、オフラインのユーザーハイブの読み込みは行いません。
+
+```powershell
+.\WELA.ps1 sacl-auditing
+.\WELA.ps1 sacl-auditing -OutType csv
+Import-Csv .\WELA-Sacl-Rules.csv | Where-Object SaclStatus -ne Ready |
+    Select-Object Title, SaclStatus, SaclReason
+```
+
+- `WELA-Sacl-Targets.csv`には対象オブジェクト、必要な権限、成功・失敗の監査マスク、成功監査の設定を出力します。`Missing`は監査エントリの不足、`Absent`は対象が存在しない状態、`Offline`はユーザーハイブが読み込まれていない状態、`Unknown`は確認できなかった状態です。ひな型であるDefaultプロファイルは判定に含めません。
+- `WELA-Sacl-Rules.csv`には各ルールの対象、必要な権限、制約を出力します。`PolicyGuid`は確認済みのアクセスまたは代替イベントに対応する監査サブカテゴリのGUIDです。`Ready`は該当サブカテゴリの成功監査と、実在する対象の監査起点に必要な`Everyone`のエントリを確認できた状態です。`Partial`は対象の一部だけを確認できた場合や、ルールとの対応付けに制約がある場合です。`PolicyDisabled`には失敗のみの監査も含みます。`ManualReview`は不特定のパスやプロセスなど個別の確認が必要なルール、`Unmapped`は新規またはメタデータが変わったルールです。`Alternative`はSecurity 5145など、別の条件で検知できることを示します。
+- フォルダーとファイルへの継承は個別に確認します。継承を保護した子オブジェクト、アプリケーションのバージョン、フォルダーリダイレクト、ユーザー別ポリシー、実際のイベントのフィールドなどにより検知できない場合があります。無害な操作を行い、セキュリティログに想定したイベントが記録されることを確認してください。たとえば[4657](https://learn.microsoft.com/ja-jp/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4657)では`SetValue`が重要です。サービスの読み取りを検知する[4663](https://learn.microsoft.com/ja-jp/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4663)のルールは`ReadPermissions`（`READ_CONTROL`）を必要とします。
+- 監査エントリが不足していても確認が完了すれば終了コードは0です。確認できない対象や引数の誤りがあると1になります。過去のCSVと取り違えないように画面のメッセージを確認し、パスやユーザー識別子を含むレポートは安全に管理してください。
+
+`config/audit_sacl_rules.csv`には[確認済みのHayabusaルール](https://github.com/Yamato-Security/hayabusa-rules/tree/b8fc706d838c615ce58547ca5c93f658cbd235c7)との対応を記録しています。保守担当者はPyYAMLを用意し、`python3 tools/check_sacl_rules.py /path/to/hayabusa-rules`で同じIDの検知条件の変更も確認できます。更新前に対象パス、アクセスマスク、条件を確認してください。監査するWindows端末にPythonは不要です。
+
 ## configure-sacl
-`configure-sacl`コマンドは、HayabusaとSigmaのSecurityチャネルのルールが監視するレジストリキーとファイルに監査エントリ(SACL)を追加します。ファイルシステム、レジストリ、ハンドル操作のサブカテゴリで成功と失敗の監査を有効にし、各対象に`Everyone`の監査エントリを1つ追加します。これにより、すべてのファイルとレジストリキーではなく、対象のオブジェクトについてだけSecurity 4656、4657、4663イベントが記録されます。
+`configure-sacl`は、ファイルシステム、レジストリ、ハンドル操作の成功・失敗監査を有効にし、対象のキーとファイルに`Everyone`の監査エントリを追加します。既存の監査エントリも有効になるため、対象リスト以外のイベントが増える場合があります。
 
 対象は`config/audit_sacl_targets.json`に定義されています(`update-rules`で最新のリストをダウンロードできます):
 
@@ -60,6 +80,8 @@ Australian Signals Directorateの推奨設定を自動で適用する:
 | `user_registry_existing` | 各ユーザーのハイブとDefaultプロファイル | スキップします |
 | `files` | マシン全体のファイルとフォルダー | スキップします |
 | `user_files` | 各ユーザープロファイル内のパス | スキップします |
+| `noisy` | イベント量が多くなる可能性があるキーとユーザー別ファイル（任意） | スキップします |
+| `audit_only` | 権限の継承を確認するサービス配下のキー | このセクションでは設定を変更しません |
 
 `*_existing`セクションのキーは作成しません。空のキーでもWindowsの動作が変わったり、他の検知ルールが反応したりするキーがあるためです。たとえば`Control\MiniNt`キーがあるとWindowsはコンピューターをWindows PEとして扱い、イベントログの記録が止まります。また、`Windows Error Reporting\LocalDumps`キーがあるとすべてのプロセスのクラッシュダンプが有効になります。古いバージョンのWELAはこれらのセクションを読まないため、更新された設定ファイルでも無視されます。
 
@@ -82,6 +104,13 @@ Australian Signals Directorateの推奨設定を自動で適用する:
 確認プロンプトなしで適用する:
 ```
 ./WELA.ps1 configure-sacl -Auto
+```
+
+`-IncludeNoisy`はまず検証用端末で試してください。サービスのアクセス許可の読み取り、TaskCache、プロファイルとプライバシーの設定、ユーザーのシェルフォルダー、既存のブラウザーと従来版Teamsのファイルの読み取りを監査対象に追加します。WELAはファイルの内容を読みません。展開前にセキュリティログの増加量と保存期間を確認してください。以後、このオプションを省略しても**既存の監査エントリは削除されません**。アプリケーションのインストール、ユーザーの追加、監視対象ファイルの置き換えの後は再確認してください。バージョンによってパスが変わるASP.NETとWinSxSの対象は`iis-auditing`で個別に設定します。
+
+```powershell
+.\WELA.ps1 configure-sacl -IncludeNoisy
+.\WELA.ps1 sacl-auditing -OutType csv
 ```
 
 ## iis-auditing
