@@ -1,7 +1,8 @@
 # End-to-end configure-sacl test for a disposable GitHub-hosted Windows runner. It applies the
 # targets, checks selected SACLs and keys that must never be created, collects Security 4657 events
 # for writes to newly covered keys and checks that a second run changes nothing.
-param([switch]$AllowDisposableAuditWrite, [string]$PreviousWela)
+# -PreviousWelaDir holds WELA.ps1 and config/ from WELA 2.2.0 (before registry_existing existed).
+param([switch]$AllowDisposableAuditWrite, [string]$PreviousWelaDir)
 $ErrorActionPreference = 'Stop'
 if (-not $AllowDisposableAuditWrite -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Explicit opt-in on a disposable GitHub-hosted Windows runner is required.' }
 $repo = Split-Path $PSScriptRoot -Parent
@@ -10,9 +11,15 @@ $engine = (Get-Process -Id $PID).Path
 $root = Join-Path $env:RUNNER_TEMP ('wela-sacl-targets-' + [guid]::NewGuid().ToString('N')); $null = New-Item -ItemType Directory $root
 $script:count = 0
 function Assert($Value, [string]$Message) { if (-not $Value) { throw "FAILED: $Message" }; $script:count++ }
-function Run([string]$Label, [string]$Script) {
-    $out = & $engine -NoLogo -NoProfile -NonInteractive -File $Script configure-sacl -Auto 2>&1 | Out-String
+function Run([string]$Label, [string]$Script, [switch]$Migrate) {
+    $options = @()
+    if ($Migrate) { $options += '-MigrateServiceAuditing' }
+    $out = & $engine -NoLogo -NoProfile -NonInteractive -File $Script configure-sacl -Auto @options 2>&1 | Out-String
     $out | Set-Content -LiteralPath (Join-Path $root "$Label.txt") -Encoding UTF8
+    if ($LASTEXITCODE -ne 0) {
+        $out -split "\r?\n" | Where-Object { $_ -match '^\[(ERROR|WARN)\]' } | Write-Host
+        throw "$Label failed (exit $LASTEXITCODE). See $Label.txt."
+    }
     return $out
 }
 function Key([string]$Sub) {
@@ -45,19 +52,28 @@ public static bool Enable(string p) { IntPtr t; long l; if (!OpenProcessToken(Ge
 Assert ([WelaFixture.Priv]::Enable('SeSecurityPrivilege')) 'The fixture can read SACLs.'
 
 # Keys whose creation changes Windows. Those absent now must still be absent after every run.
-$neverCreate = @('SYSTEM\CurrentControlSet\Control\MiniNt', 'SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps',
+$neverCreate = @('SYSTEM\CurrentControlSet\Control\MiniNt', 'SYSTEM\CurrentControlSet\Services\null\Instance',
+                 'SYSTEM\CurrentControlSet\Services\W32Time\Instances','SYSTEM\CurrentControlSet\Services\W32Time\Parameters\Instances',
+                 'SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps',
                  'SOFTWARE\Microsoft\Office test', 'SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls')
 $mustStayAbsent = @($neverCreate | Where-Object { -not (Exists $_) })
 $neverCreate | ForEach-Object { "$_ present before: $(Exists $_)" } | Set-Content -LiteralPath (Join-Path $root 'preflight.txt') -Encoding UTF8
 Assert ($mustStayAbsent -contains 'SYSTEM\CurrentControlSet\Control\MiniNt') 'Control\MiniNt is absent on the runner (event logging works).'
 
-# A WELA version that predates registry_existing must ignore those entries rather than create them.
-if ($PreviousWela) {
+$scd = [System.Security.AccessControl.RegistryRights]'SetValue,CreateSubKey,Delete'
+function BroadServicesRule { @(AuditRules 'SYSTEM\CurrentControlSet\Services' | Where-Object { -not $_.IsInherited -and $_.RegistryRights -eq $scd -and $_.InheritanceFlags -eq 'ContainerInherit' -and $_.PropagationFlags -eq 'None' }) }
+if ($PreviousWelaDir) {
+    # Start with a fresh old client and updated data. An existing broad entry
+    # from a previous run would hide a missing target in the new configuration.
     $old = Join-Path $repo 'WELA.previous.ps1'
-    Copy-Item -LiteralPath $PreviousWela -Destination $old
+    Copy-Item -LiteralPath (Join-Path $PreviousWelaDir 'WELA.ps1') -Destination $old
     try { $null = Run 'previous' $old } finally { Remove-Item -LiteralPath $old }
     foreach ($k in $mustStayAbsent) { Assert (-not (Exists $k)) "The previous configure-sacl did not create $k from the new targets." }
     Assert (-not @(AuditRules 'SYSTEM\CurrentControlSet\Control').Count) 'The previous configure-sacl ignored the registry_existing section.'
+    Assert (@(BroadServicesRule).Count -eq 1) 'WELA 2.2.0 with updated data still audits Services.'
+    Assert (@(AuditRules 'SYSTEM\CurrentControlSet\Services\WinSock2\Parameters' | Where-Object { -not $_.IsInherited -and [int]$_.RegistryRights -eq 6 -and $_.InheritanceFlags -eq 'ContainerInherit' }).Count -eq 1) 'An older client retains WinSock2 coverage.'
+    $null = Run 'previous-own-config' (Join-Path $PreviousWelaDir 'WELA.ps1')
+    Assert (@(AuditRules 'SYSTEM\CurrentControlSet\Services\W32Time\Config' | Where-Object { $_.IsInherited }).Count) 'With WELA 2.2.0, W32Time\Config inherits the Services audit entry.'
 }
 
 $first = Run 'configure' $wela
@@ -76,6 +92,39 @@ Assert (@(AuditRules 'SOFTWARE\Microsoft\Netsh' | Where-Object { -not $_.IsInher
 Assert (@(AuditRules 'SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs' | Where-Object { -not $_.IsInherited -and ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::SetValue) }).Count) 'A TrustedInstaller-owned key (KnownDLLs) gets its audit entry without WRITE_DAC.'
 Assert (@(AuditRules 'SAM' | Where-Object { ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::QueryValues) }).Count) 'HKLM\SAM handle requests are audited.'
 
+# Existing policies survive ordinary -Auto runs, including an administrator
+# policy indistinguishable from earlier WELA defaults. Migration is opt-in.
+Assert ($first -notmatch '\\Classes\\\*\\ShellEx\\[^:]+ : \d+ added') 'No file class wildcard expansion.'
+if ($PreviousWelaDir) {
+    Assert (@(BroadServicesRule).Count -eq 1 -and $first -match '-MigrateServiceAuditing') 'Default setup keeps legacy service auditing and explains migration.'
+    Assert (@(AuditRules 'SYSTEM\CurrentControlSet\Services\WinSock2\Parameters' | Where-Object { -not $_.IsInherited -and [int]$_.RegistryRights -eq 6 -and $_.InheritanceFlags -eq 'ContainerInherit' }).Count) 'Default setup keeps the legacy WinSock2 entry.'
+}
+$upgrade = Run 'upgrade' $wela -Migrate
+if ($PreviousWelaDir) {
+    Assert (([regex]::Matches($upgrade, 'replaced the old audit entry')).Count -eq 2) 'The explicit upgrade retires exactly the two old entries.'
+}
+
+# The whole-tree entry is gone and the narrower entries replace it.
+$svc = 'SYSTEM\CurrentControlSet\Services'
+function Inherited([string]$Sub) { @(AuditRules $Sub | Where-Object { $_.IsInherited }).Count }
+function Explicit([string]$Sub) { @(AuditRules $Sub | Where-Object { -not $_.IsInherited -and ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::SetValue) }).Count }
+Assert (-not (BroadServicesRule).Count) 'The audit entry on the whole Services tree was removed.'
+Assert (@(AuditRules $svc | Where-Object { -not $_.IsInherited -and $_.RegistryRights -eq $scd -and $_.PropagationFlags -eq 'NoPropagateInherit' }).Count -eq 1) 'Services is audited one level deep.'
+Assert (Inherited "$svc\W32Time") 'A service key inherits the Services audit entry (ImagePath, Start, ObjectName).'
+Assert (-not (Inherited "$svc\W32Time\Config")) 'W32Time\Config no longer inherits an audit entry.'
+$perf = @('BITS', 'Dnscache', 'ESENT', 'MSDTC', 'LSM') | ForEach-Object { "$svc\$_\Performance" } | Where-Object { Exists $_ } | Select-Object -First 1
+Assert ($perf -and -not (Inherited $perf)) "A service Performance key ($perf) no longer inherits an audit entry."
+Assert (Explicit "$svc\LanmanServer\Parameters") 'Services\*\Parameters expands to existing keys, e.g. LanmanServer\Parameters (ServiceDll, shares).'
+Assert (Explicit "$svc\LanmanWorkstation\NetworkProvider") 'Services\*\NetworkProvider expands to existing keys.'
+Assert (Explicit "$svc\WinSock2\Parameters") 'WinSock2\Parameters (AutodialDLL) is covered by Services\*\Parameters.'
+Assert (-not @(AuditRules "$svc\WinSock2\Parameters" | Where-Object { -not $_.IsInherited -and $_.InheritanceFlags -eq 'ContainerInherit' }).Count) 'The old inherited WinSock2\Parameters entry was removed.'
+Assert (-not (Inherited "$svc\WinSock2\Parameters\Protocol_Catalog9")) 'The WinSock catalog keys no longer inherit an audit entry.'
+Assert (Inherited "$svc\W32Time\TimeProviders\NtpClient") 'Time provider keys inherit the TimeProviders audit entry.'
+Assert (Inherited "$svc\EventLog\Application") 'Event log keys inherit the EventLog audit entry.'
+$source = (Key "$svc\EventLog\Application").GetSubKeyNames() | Select-Object -First 1
+Assert (-not (Inherited "$svc\EventLog\Application\$source")) "Event source keys (EventLog\Application\$source) do not inherit it."
+Assert ($first -match '\[(OK|WARN)\] HKLM:\\SYSTEM\\CurrentControlSet\\Services\\\*\\Parameters : \d+ added') 'Wildcard targets print one summary line.'
+
 # Background volume: registry object-access events written while the runner sits idle.
 $quietStart = Get-Date
 Start-Sleep -Seconds 120
@@ -87,10 +136,16 @@ $top | Format-Table -AutoSize | Out-String -Width 400 | Set-Content -LiteralPath
 $quiet | Select-Object Id, ObjectName, ObjectValueName, ProcessName, AccessMask | Export-Csv -LiteralPath (Join-Path $root 'quiet-events.csv') -NoTypeInformation -Encoding UTF8
 Write-Host "Registry object-access events in a 120-second idle window: $($quiet.Count)"
 $top | Format-Table -AutoSize | Out-String -Width 400 | Write-Host
+$svcEvents = @($quiet | Where-Object { $_.ObjectName -match '\\Services(\\|$)' })
+$busy = @($svcEvents | Where-Object { $_.ObjectName -match '\\Services\\[^\\]+\\Performance$|\\Services\\W32Time\\Config(\\|$)|\\WinSock2\\Parameters\\(Protocol|NameSpace)_Catalog' })
+Write-Host "Services tree events in the idle window: $($svcEvents.Count) (Performance, W32Time\Config and WinSock catalogs: $($busy.Count))"
+Assert (-not $busy.Count) 'No idle-window events from Services\*\Performance, W32Time\Config or the WinSock catalogs.'
 
 # Benign writes to newly covered keys produce the Security 4657 events the rules read.
 $since = (Get-Date).AddSeconds(-2)
-$probes = @('SOFTWARE\Microsoft\Netsh', 'SYSTEM\CurrentControlSet\Control\CrashControl', 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports')
+$probes = @('SOFTWARE\Microsoft\Netsh', 'SYSTEM\CurrentControlSet\Control\CrashControl', 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports',
+             'SYSTEM\CurrentControlSet\Services\W32Time', 'SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters',
+             'SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpClient', 'SYSTEM\CurrentControlSet\Services\WinSock2\Parameters')
 foreach ($p in $probes) {
     $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($p, $true)
     try { $k.SetValue('WelaSaclProbe', 'probe'); $k.DeleteValue('WelaSaclProbe') } finally { $k.Close() }
@@ -104,7 +159,12 @@ do {
 $hits | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $root 'events.json') -Encoding UTF8
 Assert (-not $missing.Count) "Security 4657 recorded writes to every probe key. Missing: $($missing -join ', ')"
 
-$second = Run 'repeat' $wela
+foreach ($name in 'WdFilter','WdNisSvc') {
+    if ($first.Contains("[WARN] HKLM:\$svc\$name\Parameters : Windows denied")) {
+        Assert ($first -match '\[WARN\] [^\r\n]+\\\*\\Parameters : [^\r\n]+[1-9]\d* protected') 'A protected target is included in a warning summary.'
+    }
+}
+$second = Run 'repeat' $wela -Migrate
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[OK\] HK' }).Count) 'A second run adds no registry audit entries.'
 Assert (-not @($second -split "`r?`n" | Where-Object { $_ -match '^\[ERROR\]' }).Count) 'A second run reports no errors.'
 
@@ -118,6 +178,34 @@ $check | Set-Content -LiteralPath (Join-Path $root 'sacl-auditing.txt') -Encodin
 Assert ($check -match 'SACL reports saved' -and $check -notmatch '\[ERROR\]') "Verification produces reports: $check"
 $targetRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Targets.csv'))
 $ruleRows = @(Import-Csv (Join-Path $repo 'WELA-Sacl-Rules.csv'))
+foreach ($name in 'WdFilter','WdNisSvc') {
+    $label = "HKLM:\$svc\$name\Parameters"
+    if ($first.Contains("[WARN] $label : Windows denied")) {
+        Assert (@($targetRows | Where-Object { $_.Object -eq $label -and $_.Sacl -eq 'ProtectedScope' -and -not ([int]$_.SuccessMask -band 2) }).Count -eq 1) "Protected key $label has no false coverage."
+    }
+}
+$dll = @($ruleRows | Where-Object Id -like '7d12e91a-*')
+$exceptions = @($targetRows | Where-Object { $_.Sacl -eq 'ProtectedScope' -and $_.Key -eq "HKLM:\$svc\*\Parameters" })
+Assert ($dll.Count -eq 1 -and $dll[0].SaclStatus -eq 'Ready' -and [int]$dll[0].Verified -gt 0 -and [int]$dll[0].Unverified -eq 0 -and [int]$dll[0].ProtectedScope -eq $exceptions.Count) 'ServiceDll is verified on the applicable keys, with protected exceptions listed separately.'
+foreach ($excluded in $exceptions) {
+    Assert ($dll[0].SaclReason.Contains($excluded.Object)) "Rule report identifies $($excluded.Object)."
+}
+$instanceKeys = @("HKLM:\$svc\*\Instances","HKLM:\$svc\*\Parameters\Instances","HKLM:\$svc\null\Instance")
+$driverExceptions = @($targetRows | Where-Object { $_.Key -in $instanceKeys -and $_.Sacl -eq 'ProtectedScope' })
+foreach ($row in $driverExceptions) {
+    Assert ($row.Object -eq "HKLM:\$svc\WdFilter\Instances" -and $first.Contains("[WARN] $($row.Object) : Windows denied")) 'Only a denied Defender instance key was excluded from the driver template.'
+}
+$installedInstances = @($targetRows | Where-Object { $_.Key -in $instanceKeys -and $_.Sacl -notin 'Absent','ProtectedScope' })
+Assert ($installedInstances.Count -gt 0) 'At least one instance subtree was present for migration.'
+foreach ($row in $installedInstances) {
+    $entries = @(AuditRules $row.Object.Substring(6) | Where-Object {
+        -not $_.IsInherited -and $_.InheritanceFlags -eq 'ContainerInherit' -and $_.PropagationFlags -eq 'None' -and
+        ($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::SetValue)
+    })
+    Assert ($row.Sacl -eq 'Present' -and $entries.Count -gt 0) "An explicit, inheritable SetValue entry survived migration on $($row.Object)."
+}
+Assert (@($ruleRows | Where-Object { $_.Id -like '42144fcb-*' -and $_.SaclStatus -eq 'Ready' -and [int]$_.ProtectedScope -eq $driverExceptions.Count }).Count -eq 1) 'Installed minifilter instance trees keep Sysmon altitude auditing after migration.'
+Write-Host "Verified instance roots after migration: $($installedInstances.Count). ServiceDll verified: $($dll[0].Verified), exceptions: $($exceptions.Count)."
 $blocked = @($targetRows | Where-Object { $_.Sacl -eq 'Unknown' -or $_.Policy -eq 'Unknown' })
 Assert ($checkExit -eq [int]($blocked.Count -gt 0)) 'The exit code distinguishes blocked inspection from missing entries.'
 $afterControl = @(AuditRules 'SYSTEM\CurrentControlSet\Control' | ForEach-Object { $_.RegistryRights.ToString() + '/' + $_.PropagationFlags.ToString() })
@@ -129,6 +217,8 @@ Assert ($netsh.Count -eq 1 -and $netsh[0].Sacl -eq 'Present' -and $netsh[0].Poli
 Assert (@($ruleRows | Where-Object { $_.Title -like '*Netsh*' -and $_.SaclStatus -eq 'Ready' }).Count -gt 0) 'The verified key reaches the rule report.'
 Assert (@($targetRows | Where-Object { $_.Group -eq 'noisy' -and $_.Key -like '*\Services' -and $_.Sacl -eq 'Missing' }).Count -eq 1) 'Default configuration does not set high-volume service read auditing.'
 Assert (@($ruleRows | Where-Object { $_.Id -like 'd190940*' -and $_.SaclStatus -eq 'Missing' }).Count -eq 1) 'The read rule is not credited for service writes.'
+Assert (@($ruleRows | Where-Object { $_.Id -like '0ea8157*' -and $_.SaclStatus -eq 'Ready' }).Count -eq 1) 'Direct AutodialDLL changes are audited.'
+Assert (@($ruleRows | Where-Object { $_.Id -like 'e06345a*' -and $_.SaclStatus -eq 'Missing' }).Count -eq 1) 'Direct WinSock changes do not certify catalog descendants.'
 Write-Host "Read-only check: $($targetRows.Count) targets, $($ruleRows.Count) rules, $($blocked.Count) blocked reads."
 $ruleRows | Group-Object SaclStatus | Select-Object Count,Name | Format-Table | Out-String | Write-Host
 
@@ -178,6 +268,8 @@ $missingKey = $subKey + '-absent'
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $mini 'config/audit_sacl_targets.json') -Encoding UTF8
 [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($subKey).Close()
 try {
+    $invalid = & $engine -NoLogo -NoProfile -NonInteractive -File $fixtureScript configure-sacl -Auto -MigrateServiceAuditing 2>&1 | Out-String
+    Assert ($LASTEXITCODE -eq 1 -and $invalid -match 'Incomplete service migration plan' -and $invalid -notmatch 'Enabling Object Access') 'An incomplete migration plan is refused before touching policy.'
     $fixtureDefault = Run 'fixture-default' $fixtureScript
     Assert (-not @(AuditRules $subKey | Where-Object { -not $_.IsInherited }).Count) 'The optional key is untouched by default.'
     $opt = & $engine -NoLogo -NoProfile -NonInteractive -File $fixtureScript configure-sacl -Auto -IncludeNoisy 2>&1 | Out-String
@@ -231,7 +323,7 @@ try {
     Assert ($reads.Count -gt 0) 'The read probe generated Security 4663 with FILE_READ_DATA.'
 }
 
-$summary = foreach ($label in 'configure', 'repeat') {
+$summary = foreach ($label in 'configure', 'upgrade', 'repeat') {
     $text = Get-Content -Raw -LiteralPath (Join-Path $root "$label.txt")
     [pscustomobject]@{ Run = $label; OK = ([regex]::Matches($text, '(?m)^\[OK\]')).Count; Skipped = ([regex]::Matches($text, '(?m)^\[SKIPPED\]')).Count; Errors = ([regex]::Matches($text, '(?m)^\[ERROR\]')).Count }
 }

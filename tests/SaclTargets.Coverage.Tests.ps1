@@ -158,4 +158,254 @@ $objects = @('absent','blocked','present' | ForEach-Object {
 $rows = @(Read-WelaSaclObjects $objects $policies)
 Assert ($rows[0].Sacl -eq 'Absent' -and $rows[1].Sacl -eq 'Unknown') 'File-not-found and access-denied are distinct without parsing localized errors.'
 Assert ($rows[2].Sacl -eq 'Present' -and $rows[2].SuccessMask -eq 2 -and $rows[2].FailureMask -eq 0) 'A success-only entry covers 4657.'
+
+# Service templates, upgrade policy and rule reporting without registry access.
+$svcDefs = @($standard | Where-Object Service)
+Assert-WelaServiceMigrationPlan $svcDefs
+$partialPlan = @($svcDefs | Where-Object ServiceLeaf -ne 'NetworkProvider')
+$rejected = $false
+try { Assert-WelaServiceMigrationPlan $partialPlan } catch { $rejected = $_.Exception.Message -match 'Incomplete' }
+Assert $rejected 'Migration refuses a partial catalog before replacing entries.'
+$rootDef = $svcDefs | Where-Object Path -eq $WelaServicesRoot
+Assert (@($rootDef).Count -eq 1 -and $rootDef.Flags -eq 198) 'Current WELA ignores the broad service entry for legacy clients.'
+Assert (-not @($svcDefs | Where-Object Provision).Count) 'No new service key is provisioned.'
+$legacyAces = @(
+    (Ace 6 194), (Ace 6 210), (Ace 6 194 'S-1-5-18'), (Ace 6 194 'S-1-1-0' $false),
+    (Ace 6 66), (Ace 6 198), (Ace 0x10006 194), (Ace 6 202), (Ace 7 194)
+)
+Assert ((@(Get-WelaLegacyServiceIndex $legacyAces 6) -join ',') -eq '0') 'Only the exact old explicit WinSock entry is eligible.'
+Assert ((@(Get-WelaLegacyServiceIndex $legacyAces 0x10006) -join ',') -eq '6') 'Only the exact old explicit Services entry is eligible.'
+Assert (-not (Test-WelaExplicitServiceEntry $legacyAces $rootDef)) 'Broader or inherited coverage cannot stand in for a replacement.'
+Assert (Test-WelaExplicitServiceEntry @((Ace 0x10006 70),(Ace 0x10006 134)) $rootDef) 'Separate explicit entries with the right scope cover both outcomes.'
+$classes = @($standard | Where-Object { $_.Path.Contains('\Classes\*\ShellEx\') })
+$classObjects = @(Get-WelaSaclObjects $classes)
+$views = if ([Environment]::Is64BitOperatingSystem) { 4 } else { 2 }
+Assert ($classObjects.Count -eq $views -and -not @($classObjects | Where-Object { $_.Status -or -not $_.NativeName.Contains('\Classes\*\') }).Count) 'ShellEx entries address the literal star in the native view and Wow6432Node.'
+$script:enumerations = 0
+function Get-WelaServiceNames {
+    $script:enumerations++
+    'WinSock2'
+    'Example[1]'
+}
+$expanded = @(Get-WelaSaclObjects $svcDefs)
+Assert ($script:enumerations -eq 1 -and @($expanded | Where-Object { $_.Display.Contains('\Example[1]\') }).Count -eq 4) 'Expand only the service component once, keeping service names literal.'
+# Exercise the same templates used by both read-only reporting and migration.
+& {
+    $instanceKeys = @("$WelaServicesRoot\*\Instances","$WelaServicesRoot\*\Parameters\Instances","$WelaServicesRoot\null\Instance")
+    foreach ($path in $instanceKeys) {
+        $def = @($svcDefs | Where-Object Key -eq $path)
+        Assert ($def.Count -eq 1 -and $def[0].Flags -eq 194 -and $def[0].Mask -eq 2 -and -not $def[0].Provision) "Protect existing instance children for $path."
+        $rejected = $false
+        try { Assert-WelaServiceMigrationPlan @($svcDefs | Where-Object Key -ne $path) } catch { $rejected = $_.Exception.Message -match 'Incomplete' }
+        Assert $rejected "No migration without $path."
+    }
+    $instanceRules = @($rules | Where-Object { $_.id -match '^(42144fcb-|a36fab91-)' })
+    $instanceMap = @($map | Where-Object Id -in $instanceRules.id)
+    $instanceObjects = @($expanded | Where-Object Key -in $instanceKeys)
+    function Read-WelaIisSaclAces {
+        param($Target)
+        if ($Target.Key -eq $instanceKeys[2] -or $Target.Display -eq "$WelaServicesRoot\Example[1]\$layout") {
+            Ace 2 $flags
+        } else { throw [ComponentModel.Win32Exception]::new(2) }
+    }
+    foreach ($layout in 'Instances','Parameters\Instances') {
+        foreach ($flags in 192,194) {
+            $snapshot = @(Read-WelaSaclObjects $instanceObjects $policies)
+            $scored = @(Get-WelaSaclRuleResults $instanceRules $snapshot $policies $instanceMap)
+            $expected = if ($flags -eq 194) { 'Ready' } else { 'Missing' }
+            Assert ($scored.Count -eq 2 -and -not @($scored | Where-Object { $_.SaclStatus -ne $expected -or ($expected -eq 'Ready' -and $_.Verified -ne 1) }).Count) "Verify inherited SetValue for $layout and null\Instance with flags $flags."
+        }
+    }
+}
+
+& {
+    function Get-WelaServiceNames { 'Ordinary'; 'WdFilter'; 'WdNisSvc'; 'NewService' }
+    $dllRule = $rules | Where-Object id -like '7d12e91a-*'
+    $dllMap = $map | Where-Object Id -eq $dllRule.id
+    $objects = @(Get-WelaSaclObjects @($svcDefs | Where-Object ServiceLeaf -eq 'Parameters'))
+    function Read-WelaIisSaclAces {
+        param($Target)
+        if ($Target.Display -eq "$WelaServicesRoot\Ordinary\Parameters") { Ace 2 192 }
+        if ($Target.Display -eq "$WelaServicesRoot\WdFilter\Parameters") {
+            if ($blockRead) { throw [ComponentModel.Win32Exception]::new(5) }
+            if ($defenderFlags) { Ace 2 $defenderFlags }
+        }
+    }
+    $rows = @(Read-WelaSaclObjects $objects $policies)
+    $regular = @($rows | Where-Object Sacl -ne Missing)
+    $result = Get-WelaSaclRuleResults $dllRule $regular $policies $dllMap
+    Assert ($result.SaclStatus -eq 'Ready' -and $result.Verified -eq 1 -and $result.ProtectedScope -eq 2 -and $result.Unverified -eq 0) 'Defender scope exceptions neither supply nor prevent verified coverage.'
+    Assert ($result.SaclReason -match 'WdFilter' -and $result.SaclReason -match 'WdNisSvc') 'Both uncovered Defender keys are named in the rule report.'
+    $result = Get-WelaSaclRuleResults $dllRule @($regular | Where-Object Sacl -eq ProtectedScope) $policies $dllMap
+    Assert ($result.SaclStatus -eq 'ProtectedScope' -and $result.Verified -eq 0 -and -not (Test-WelaSaclRuleUsable $result $true)) 'Exceptions alone cannot supply coverage.'
+    $result = Get-WelaSaclRuleResults $dllRule $rows $policies $dllMap
+    Assert ($result.SaclStatus -eq 'Partial' -and $result.Unverified -eq 1 -and $result.SaclReason -match 'NewService' -and -not (Test-WelaSaclRuleUsable $result $true)) 'A new or missing ordinary service remains a gap.'
+    $wd = $objects | Where-Object Display -eq "$WelaServicesRoot\WdFilter\Parameters"
+    $blockRead = $true
+    Assert ((Read-WelaSaclObjects $wd $policies).Sacl -eq 'Unknown') 'Read errors are never classified as protected.'
+    $blockRead = $false
+    $defenderFlags = 192
+    Assert ((Read-WelaSaclObjects $wd $policies).Sacl -eq 'Present') 'Verified Defender entries are credited.'
+    $defenderFlags = 144
+    Assert ((Read-WelaSaclObjects $wd $policies).Sacl -eq 'Missing') 'Inherited failure-only coverage cannot be silently retired.'
+    $defenderFlags = 0
+    $wd.Key = $wd.Display
+    Assert ((Read-WelaSaclObjects $wd $policies).Sacl -eq 'Missing') 'The exception never applies to an individually configured target.'
+}
+
+& {
+    # Duplicate legacy entries can originate outside WELA. Ordinary runs must
+    # leave them untouched while an explicit removal must stop before writing.
+    function Read-WelaIisRawSacl { param($Target) $Target }
+    function ConvertTo-WelaIisAceRows {
+        param($Acl)
+        $oldMask = if ($Acl.Display -eq $WelaServicesRoot) { 0x10006 } else { 6 }
+        Ace $Acl.Mask $Acl.Flags
+        Ace $oldMask 194
+        Ace $oldMask 194
+    }
+    function Set-WelaServiceImage { throw 'Unexpected service write.' }
+    foreach ($key in $WelaServicesRoot,$WelaWinSockParameters) {
+        $root = $expanded | Where-Object Display -eq $key
+        $roots = @{ $key = $root }
+        $note = Complete-WelaServiceMigration $roots 6>&1 | Out-String
+        Assert ($note -match 'was preserved') "Ordinary configuration preserves duplicate entries on $key."
+        $rejected = $false
+        try { Complete-WelaServiceMigration $roots -Migrate } catch { $rejected = $_.Exception.Message -match 'Ambiguous duplicate' }
+        Assert $rejected "Explicit migration refuses ambiguous duplicates on $key."
+    }
+}
+
+$wsDefs = @($all | Where-Object { $_.Group -eq 'check' -and $_.Path.StartsWith($WelaWinSockParameters) })
+$wsRules = @($rules | Where-Object { $_.id -match '^(0ea81575-|e06345ae-)' })
+$wsMap = @($map | Where-Object { $_.Id -in $wsRules.id })
+function Read-WelaIisSaclAces {
+    param($Target)
+    if ($Target.Display -eq $WelaWinSockParameters) { Ace 2 192 }
+    elseif ($script:catalogs) { Ace 2 210 }
+}
+foreach ($script:catalogs in $false,$true) {
+    $wsRows = @(Read-WelaSaclObjects (Get-WelaSaclObjects $wsDefs) $policies)
+    $wsResult = @(Get-WelaSaclRuleResults $wsRules $wsRows $policies $wsMap)
+    $expected = if ($script:catalogs) { 'Ready' } else { 'Missing' }
+    Assert (($wsResult | Where-Object Id -like '0ea8157*').SaclStatus -eq 'Ready') 'AutodialDLL needs a direct write on Parameters.'
+    Assert (($wsResult | Where-Object Id -like 'e06345a*').SaclStatus -eq $expected) 'WinSock catalog descendants are checked separately.'
+}
+
+# A missing optional service key is safe only on first inspection. Check that
+# access denials do not hide read errors or the loss of inherited coverage.
+& {
+    $protected = ($expanded | Where-Object Display -eq "$WelaServicesRoot\Example[1]\Parameters").PSObject.Copy()
+    $protected.Display = "$WelaServicesRoot\WdFilter\Parameters"
+    function Get-WelaIisSaclChange {
+        param($Target, [switch]$ExplicitScope)
+        if ($initialError) { throw [ComponentModel.Win32Exception]::new($initialError) }
+        [pscustomobject]@{ Before = 'old'; After = 'new' }
+    }
+    function Set-WelaServiceImage { param($Target,$Change) throw [ComponentModel.Win32Exception]::new($writeError) }
+    function Read-WelaIisSaclAces { param($Target) if ($inherited) { Ace 2 210 } }
+    $initialError = 2
+    Assert ((Set-WelaServiceEntry $protected -AllowAbsent) -eq 'Absent') 'Optional initially missing keys are skipped.'
+    $initialError = 5
+    $denied = $false
+    try { $null = Set-WelaServiceEntry $protected -AllowAbsent } catch { $denied = $_.Exception.GetBaseException().NativeErrorCode -eq 5 }
+    Assert $denied 'Access denied on the initial inspection is a failure even for Defender.'
+    $initialError = 0
+    $writeError = 2
+    $disappeared = $false
+    try { $null = Set-WelaServiceEntry $protected -AllowAbsent } catch { $disappeared = $_.Exception.GetBaseException().NativeErrorCode -eq 2 }
+    Assert $disappeared 'A key disappearing during configuration blocks migration.'
+    $writeError = 5
+    $inherited = $true
+    $denied = $false
+    try { $null = Set-WelaServiceEntry $protected } catch { $denied = $_.Exception.GetBaseException().NativeErrorCode -eq 5 }
+    Assert $denied 'Protected keys with an inherited audit cannot be skipped during migration.'
+    $inherited = $false
+    Assert ((Set-WelaServiceEntry $protected) -eq 'Protected') 'A protected Defender key with no inherited audit is reported separately.'
+    $driver = ($expanded | Where-Object Display -eq "$WelaServicesRoot\Example[1]\Instances").PSObject.Copy()
+    $driver.Display = "$WelaServicesRoot\WdFilter\Instances"
+    Assert ((Set-WelaServiceEntry $driver) -eq 'Protected') 'A denied Defender minifilter key without inherited coverage is reported.'
+    Assert ((Read-WelaSaclObjects $driver $policies).Sacl -eq 'ProtectedScope') 'Report a readable, uncovered Defender instance in its own scope.'
+    $inherited = $true
+    $denied = $false
+    try { $null = Set-WelaServiceEntry $driver } catch { $denied = $_.Exception.GetBaseException().NativeErrorCode -eq 5 }
+    Assert $denied 'Never retire instance auditing inherited by a protected key.'
+    $inherited = $false
+    $driver.Display = "$WelaServicesRoot\OtherFilter\Instances"
+    Assert ((Read-WelaSaclObjects $driver $policies).Sacl -eq 'Missing') 'Other driver roots must have their own auditing.'
+    $protected.Display = "$WelaServicesRoot\Example\Parameters"
+    $denied = $false
+    try { $null = Set-WelaServiceEntry $protected } catch { $denied = $_.Exception.GetBaseException().NativeErrorCode -eq 5 }
+    Assert $denied 'The protected-key exception does not apply to other services.'
+}
+
+# Any enumeration or replacement failure blocks legacy removal. Only genuine
+# missing optional keys are allowed to pass as absent.
+$script:attempts = 0
+$script:retired = 0
+function Set-WelaServiceEntry {
+    param($Target, [switch]$AllowAbsent)
+    $script:attempts++
+    if ($Target.Display.Contains('\Example[1]\')) {
+        if ($AllowAbsent -and $script:winError -eq 2) { return 'Absent' }
+        throw [ComponentModel.Win32Exception]::new($script:winError)
+    }
+    'Present'
+}
+function Get-WelaServiceTrim {
+    param($Target)
+    $script:retired++
+    [pscustomobject]@{ Target = $Target; Mask = 6 }
+}
+$script:winError = 5
+$rejected = $false
+try { Set-WelaServiceAuditing $svcDefs -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Could not verify 4 service' }
+Assert ($rejected -and $script:retired -eq 0) 'An access denial on a wildcard target stops migration and reports failures.'
+$script:winError = 2
+$script:attempts = 0
+Set-WelaServiceAuditing $svcDefs 6>$null
+Assert ($script:retired -eq 2 -and $script:attempts -eq $expanded.Count) 'Absent optional service keys do not prevent inspection of both legacy entries.'
+$script:enumerations = 0
+function Get-WelaServiceNames { $script:enumerations++; throw [UnauthorizedAccessException]::new('fixture') }
+$script:attempts = 0
+$blocked = @(Get-WelaSaclObjects $svcDefs | Where-Object Status -eq Unknown)
+Assert ($blocked.Count -eq 4 -and $script:enumerations -eq 1) 'An enumeration error leaves all service templates Unknown.'
+$rejected = $false
+try { Set-WelaServiceAuditing $svcDefs -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Cannot enumerate' }
+Assert ($rejected -and -not $script:attempts) 'No service writes after failed enumeration.'
+
+# Simulate a failed read-back of the second removal after the first succeeded.
+$mockRoots = @{}
+foreach ($obj in $expanded) {
+    if ($obj.Display -in $WelaServicesRoot,$WelaWinSockParameters) { $mockRoots[$obj.Display] = $obj }
+}
+$script:writes = @()
+$script:restored = @()
+function Set-WelaServiceImage { param($Target, $Change) $script:writes += $Target.Display }
+function Set-WelaServiceEntry { param($Target) $script:restored += "$($Target.Display)|$($Target.Flags)|$($Target.Mask)" }
+function Get-WelaServiceTrim {
+    param($Target)
+    $mask = if ($Target.Display -eq $WelaServicesRoot) { 0x10006 } else { 6 }
+    [pscustomobject]@{ Target = $Target; Mask = $mask }
+}
+Complete-WelaServiceMigration $mockRoots 6>$null
+Assert (-not $script:writes.Count) 'Ordinary configuration keeps old entries in place.'
+$rejected = $false
+try { Complete-WelaServiceMigration $mockRoots @($rootDef) -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'replacement audit entry is missing' }
+Assert ($rejected -and -not $script:writes.Count) 'A replacement lost after the initial installation stops both removals.'
+$rejected = $false
+try { Complete-WelaServiceMigration $mockRoots -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'Could not verify the upgrade' }
+Assert ($rejected -and ($script:writes -join ',') -eq "$WelaWinSockParameters,$WelaServicesRoot") 'Verify the narrower child first and remove the parent last.'
+Assert ($script:restored -contains "$WelaWinSockParameters|194|6" -and $script:restored -contains "$WelaServicesRoot|194|65542") 'Restore the prior audit rights if migration verification fails.'
+
+# A concurrent edit on the second key must not be rolled back by WELA.
+$script:restored = @()
+function Set-WelaServiceImage {
+    param($Target, $Change)
+    if ($Target.Display -eq $WelaServicesRoot) { throw 'concurrent edit' }
+}
+$rejected = $false
+try { Complete-WelaServiceMigration $mockRoots -Migrate 6>$null } catch { $rejected = $_.Exception.Message -match 'concurrent edit' }
+Assert ($rejected -and $script:restored.Count -eq 1 -and $script:restored[0] -eq "$WelaWinSockParameters|194|6") 'Only undo entries actually changed by this run.'
+
 [Console]::WriteLine("PASS: $script:assertions SACL coverage assertions.")

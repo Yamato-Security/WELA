@@ -30,12 +30,27 @@ foreach ($section in $registrySections + $userSections) {
         } else {
             Assert ($name -notmatch '^(HK|\\)') "$name is relative to the user hive."
         }
+        if ($name.Contains('*')) {
+            Assert ($section -eq 'registry_existing') "$name must be existing-only."
+            Assert ($name -match '^HKLM:\\SYSTEM\\CurrentControlSet\\Services\\\*\\(Parameters|NetworkProvider|Instances|Parameters\\Instances)$' -or
+                $name -match '^HKLM:\\SOFTWARE\\(Wow6432Node\\)?Classes\\\*\\ShellEx\\(ContextMenuHandlers|PropertySheetHandlers)$') "Unrecognized literal or service template: $name"
+        }
         if ($t.PSObject.Properties['propagation']) {
             Assert ($section -eq 'registry_existing') "${name}: propagation is only read from registry_existing."
             Assert ($t.propagation -ceq 'NoPropagateInherit' -and $t.inherit) "$name uses NoPropagateInherit with inheritance."
         }
     }
 }
+
+# WELA 2.2.0 only reads registry. Preserve its two entries after update-rules.
+$services = 'HKLM:\SYSTEM\CurrentControlSet\Services'
+$legacy = @($targets.registry | Where-Object legacy_only)
+Assert ($legacy.Count -eq 2 -and -not $targets.registry_remove) 'No configurable automatic removal list.'
+Assert ($legacy[0].path -eq "$services\WinSock2\Parameters" -and $legacy[0].inherit -and ($legacy[0].rights -join ',') -eq 'SetValue,CreateSubKey') 'The older client can set WinSock2 before it inherits Services.'
+Assert ($legacy[1].path -eq $services -and $legacy[1].inherit -and ($legacy[1].rights -join ',') -eq 'SetValue,CreateSubKey,Delete') 'Older clients keep service coverage.'
+Assert (@($targets.registry_existing | Where-Object { $_.path -eq $services -and $_.inherit -and $_.propagation -eq 'NoPropagateInherit' }).Count -eq 1) 'Service auditing stops at the immediate service key.'
+Assert (@($targets.registry_existing | Where-Object { $_.path.Contains('\Classes\*\') }).Count -eq 4) 'Both sets of literal shell-extension keys remain.'
+Assert (@($targets.registry_existing | Where-Object { $_.path.Contains('\Services\*\') -and -not $_.inherit }).Count -eq 2) 'Only two existing service subkey templates are applied.'
 
 foreach ($section in @('files', 'user_files')) {
     foreach ($t in $targets.$section) {
