@@ -161,25 +161,25 @@ Copy-Item -LiteralPath $wela -Destination $fixtureScript
 $subKey = 'SOFTWARE\WelaSacl-' + [guid]::NewGuid().ToString('N')
 $missingKey = $subKey + '-absent'
 @{
-    registry = @(); files = @(); user_files = @(); user_registry = @(); user_registry_existing = @()
+    # Deliberately omit all user sections. No profile or hive is needed.
     registry_existing = @(@{ path = "HKLM:\$missingKey"; rights = @('SetValue'); inherit = $false })
     noisy = @{
         registry_existing = @(
             @{ path = "HKLM:\$subKey"; rights = @('ReadPermissions'); inherit = $false }
             @{ path = "HKLM:\$missingKey"; rights = @('ReadPermissions'); inherit = $false }
         )
-        user_registry_existing = @(); user_files = @()
     }
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $mini 'config/audit_sacl_targets.json') -Encoding UTF8
 [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($subKey).Close()
 try {
-    $null = Run 'fixture-default' $fixtureScript
+    $fixtureDefault = Run 'fixture-default' $fixtureScript
     Assert (-not @(AuditRules $subKey | Where-Object { -not $_.IsInherited }).Count) 'The optional key is untouched by default.'
     $opt = & $engine -NoLogo -NoProfile -NonInteractive -File $fixtureScript configure-sacl -Auto -IncludeNoisy 2>&1 | Out-String
     $opt | Set-Content -LiteralPath (Join-Path $root 'fixture-opt-in.txt') -Encoding UTF8
     Assert ($opt -match 'Optional targets' -and $opt -notmatch '\[ERROR\]') "Opt-in reports the volume warning and completes: $opt"
     Assert (@(AuditRules $subKey | Where-Object { -not $_.IsInherited -and ([int]$_.RegistryRights -band 0x20000) }).Count -gt 0) 'Opt-in sets the requested read right.'
     Assert (-not (Exists $missingKey)) 'Opt-in does not create absent keys.'
+    Assert (($fixtureDefault + $opt) -notmatch 'Enumerating user profiles') 'A machine-only catalog never opens offline user hives.'
 } finally {
     [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($subKey)
 }

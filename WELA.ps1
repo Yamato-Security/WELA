@@ -1835,7 +1835,7 @@ function Get-WelaSaclDefinitions {
             $user = $section.StartsWith('user_')
             $registry = $section.Contains('registry')
             foreach ($item in $source.$section) {
-                if (-not $item) { continue }
+                if (-not $item) { throw "Empty SACL target in $section." }
                 $provision = $section -in 'registry','user_registry'
                 if ($provision -and $group -ne 'default') { throw 'Optional targets must be existing-only.' }
                 $relative = if (-not $user) { $item.path } elseif ($registry) { $item.key } else { $item.relpath }
@@ -2105,10 +2105,17 @@ function Set-AuditSacl {
     if ($IncludeNoisy) {
         if (-not $targets.noisy) { throw 'Missing optional targets. Run update-rules first.' }
         Write-Host '[WARN] Optional targets can produce many Security events, including service and browser reads.' -ForegroundColor DarkYellow
-        $targets.registry_existing = @($targets.registry_existing) + @($targets.noisy.registry_existing)
-        $targets.user_registry_existing = @($targets.user_registry_existing) + @($targets.noisy.user_registry_existing)
+        # A custom catalog may omit sections. @($null) would add an empty
+        # registry target and could trigger needless loading of offline hives.
+        foreach ($section in 'registry_existing', 'user_registry_existing') {
+            $entries = @(foreach ($source in $targets, $targets.noisy) {
+                foreach ($entry in $source.$section) { $entry }
+            })
+            $targets | Add-Member -NotePropertyName $section -NotePropertyValue $entries -Force
+        }
     }
-    $regN = @($targets.registry).Count + @($targets.registry_existing).Count; $fileN = @($targets.files).Count
+    $regN = @($definitions | Where-Object { -not $_.User -and $_.Kind -eq 'Registry' }).Count
+    $fileN = @($definitions | Where-Object { -not $_.User -and $_.Kind -eq 'FileSystem' }).Count
 
     if (-not $Auto) {
         $resp = Read-Host "This enables File System/Registry/Handle auditing and sets targeted SACLs on $regN registry keys, $fileN files, plus per-user objects across all profiles (and Default). Proceed? (Y/n)"
@@ -2161,8 +2168,8 @@ function Set-AuditSacl {
     Write-Host ""
 
     # 4) Per-user objects across every profile (+ Default template, so future users inherit the SACL)
-    $hasUser = (@($fileDefs | Where-Object User).Count -gt 0) -or (@($targets.user_registry).Count -gt 0) -or (@($targets.user_registry_existing).Count -gt 0)
-    if ($hasUser) {
+    $hasUserKeys = @($definitions | Where-Object { $_.User -and $_.Kind -eq 'Registry' }).Count -gt 0
+    if ($hasUserKeys -or @($fileDefs | Where-Object User).Count -gt 0) {
         Write-Host "Enumerating user profiles for per-user SACLs..."
         $profiles = Get-WelaUserProfiles
         Write-Host "Found $($profiles.Count) profile(s) (incl. Default template)."; Write-Host ""
@@ -2171,7 +2178,7 @@ function Set-AuditSacl {
             Set-WelaSaclFiles (Get-WelaSaclObjects $fileDefs $prof)
         }
 
-        if ((@($targets.user_registry).Count + @($targets.user_registry_existing).Count) -gt 0) {
+        if ($hasUserKeys) {
             foreach ($prof in $profiles) {
                 $loadedHere = $false; $mount = $null
                 if ($prof.Loaded) {

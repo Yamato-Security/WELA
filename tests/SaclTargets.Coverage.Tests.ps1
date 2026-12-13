@@ -47,6 +47,10 @@ foreach ($unsafe in '\\server\share\profile','C:\folder\..\parent','C:\file:ads'
     try { $null = Test-WelaLocalSaclPath $unsafe } catch { $blocked = $true }
     Assert $blocked "Nonlocal and ambiguous file targets are rejected ($unsafe)."
 }
+$invalid = [pscustomobject]@{ registry_existing = @($null) }
+$rejected = $false
+try { $null = Get-WelaSaclDefinitions $invalid } catch { $rejected = $_.Exception.Message -match 'Empty SACL target' }
+Assert $rejected 'Reject empty entries before applying an invalid catalog.'
 $policies = @{ Registry = 'Success'; FileSystem = 'Success'; DetailedFileShare = 'Off' }
 # A successful target snapshot, with no native I/O.
 $observed = @($all | ForEach-Object {

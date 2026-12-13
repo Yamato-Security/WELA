@@ -79,19 +79,20 @@ def main():
     if not current or not reviewed or len(entries) != len(reviewed):
         parser.error("Empty source or empty/duplicate reviewed rule IDs")
     bundled = {
-        r["id"] for r in json.loads((CONFIG / "security_rules.json").read_text(encoding="utf-8-sig"))
+        r["id"]: (r["title"], "|".join(sorted(set(r["event_ids"]))))
+        for r in json.loads((CONFIG / "security_rules.json").read_text(encoding="utf-8-sig"))
         if "sec" in r["channel"] and EVENTS.intersection(r["event_ids"])
     }
     issues = 0
-    for uid in sorted(reviewed.keys() | current.keys() | bundled):
+    for uid in sorted(reviewed.keys() | current.keys() | bundled.keys()):
         old = reviewed.get(uid)
         new = current.get(uid)
         if not new:
             print(f"Removed from source {uid}")
         elif not old or any(old[k] != value for k, value in new.items()):
             print(f"Review {uid} {new['Title']} {new['DetectionSHA256']}")
-        elif uid not in bundled:
-            print(f"Missing in security_rules.json {uid}")
+        elif bundled.get(uid) != (new["Title"], new["EventIds"]):
+            print(f"Missing or stale metadata in security_rules.json {uid}")
         elif bool(old["Rights"]) != bool(old["Targets"]) or not (old["Targets"] or old["Limitation"]):
             print(f"Incomplete review {uid}")
         else:
