@@ -8,7 +8,12 @@
 
 कृपया WELA का नवीनतम स्थिर संस्करण [Releases](https://github.com/Yamato-Security/wela/releases) पृष्ठ से डाउनलोड करें।
 
+हर रिलीज़ में दो डाउनलोड उपलब्ध हैं:
+
+* **रिलीज़ zip** (`wela-<version>.zip`): इसमें `WELA.ps1` और एक `config` फ़ोल्डर होता है। जिन कंप्यूटरों पर PowerShell स्क्रिप्ट ब्लॉक लॉग होते हैं, वहाँ इसका उपयोग करें, क्योंकि केवल स्क्रिप्ट ही लॉग होती है।
+* **एकल फ़ाइल** (`WELA.ps1`): कॉन्फ़िग फ़ाइलें इसमें शामिल हैं, इसलिए केवल एक फ़ाइल कॉपी करनी होती है। स्क्रिप्ट ब्लॉक लॉगिंग चालू होने पर हर बार चलाने पर पूरी 1.7 MB फ़ाइल लॉग होती है। इसके पास रखे `config` फ़ोल्डर को अंतर्निहित प्रतियों पर प्राथमिकता मिलती है।
+
 ## WELA चलाना
-1. [release zip file](https://github.com/Yamato-Security/wela/releases) को अनज़िप करें।
+1. [release zip file](https://github.com/Yamato-Security/wela/releases) को अनज़िप करें, या एकल फ़ाइल `WELA.ps1` कॉपी करें।
 2. **Administrator विशेषाधिकारों** के साथ PowerShell खोलें।
 3. WELA चलाने और सहायता उपयोग देखने के लिए `./WELA.ps1 help`।

@@ -108,7 +108,7 @@ WELA also assesses log configurations **based on real-world Sigma rule coverage*
 Please download the latest stable version of WELA from the [Releases](https://github.com/Yamato-Security/wela/releases) page.
 
 # Running WELA
-1. Unzip the [release zip file](https://github.com/Yamato-Security/wela/releases).
+1. Unzip the [release zip file](https://github.com/Yamato-Security/wela/releases), or copy the single-file `WELA.ps1`. The zip keeps the config files in a `config` folder, so PowerShell script block logging records only the script. The single file has the config built in, and each run logs the whole 1.7 MB file.
 2. Open PowerShell with **Administrator privileges**.
 3. `./WELA.ps1 help` to run WELA and see the help usage.
 
@@ -122,6 +122,8 @@ Please download the latest stable version of WELA from the [Releases](https://gi
 ## audit-settings
 The `audit-settings` command checks the Windows event log audit policy settings and compares them with the recommended settings from [Yamato Security](https://github.com/Yamato-Security/EnableWindowsLogSettings), [Microsoft(Sever/Client)](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/audit-policy-recommendations), and [Australian Signals Directorate (ASD)](https://www.cyber.gov.au/resources-business-and-government/maintaining-devices-and-systems/system-hardening-and-administration/system-monitoring/windows-event-logging-and-forwarding).
 `RuleCount` indicates the number of [Sigma rules](https://github.com/SigmaHQ/sigma) that can detect events within that category.
+
+Check the exit code before using the CSV reports. If `audit-settings` cannot load `security_rules.json`, it exits with code `1`. Reports from an earlier run may still be present.
 
 ### `audit-settings` command examples
 Check with the default Yamato Security's recommended settings and save results to CSV:  
@@ -228,6 +230,8 @@ Update WELA's Sigma rules config files:
 ```
 ./WELA.ps1 update-rules
 ```
+
+WELA downloads all four files before replacing any of them. If a download fails, `update-rules` exits with code `1` and leaves the existing configuration files unchanged.
 
 # Other Windows Event Log Audit Settings Related Resources
 

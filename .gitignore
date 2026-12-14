@@ -16,3 +16,6 @@ Cargo.lock
 
 # Local environment files may contain secrets.
 .env
+
+# tools/build_single_file.py の出力
+/dist/

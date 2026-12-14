@@ -3,15 +3,17 @@
 !!! info "情報"
     このページはプロジェクトの [`CHANGELOG.md`](https://github.com/Yamato-Security/WELA/blob/main/CHANGELOG-Japanese.md) を反映したものです。ダウンロードは [リリースページ](https://github.com/Yamato-Security/WELA/releases) をご覧ください。
 
-## 3.1.0 [2026/xx/xx] - IIS Armageddon リリース
+## 3.1.0 [2026/12/14] - IIS Armageddon リリース
 
 **改善:**
 
 - `configure`に変更前の自動バックアップと、`-Action Backup`による手動バックアップ、`-Action ListBackups`による一覧表示、`-Action Restore -Backup <ID>`による復元機能を追加した。元の端末でイベントログ、レジストリ、監査ポリシー、AD CSの設定をまとめて復元するか、対象を選んで復元できる。 (#520) (@YamatoSecurity)
+- リリースに、設定ファイルを組み込んだ単一ファイルの`WELA.ps1`を追加した。コピーするファイルは1つだけで済む。リリースzipは従来どおり設定ファイルを`config`フォルダーに置くため、PowerShellのスクリプトブロックログに記録されるのはスクリプトだけである。単一ファイルと同じ場所に`config`フォルダーがあれば、`update-rules`でダウンロードしたファイルを含め、そちらが優先される。 (#522) (@YamatoSecurity)
 
 **バグ修正:**
 
 - `configure`が送信NTLMトラフィック（`RestrictSendingNTLMTraffic`）を`2`（すべて拒否）に設定しており、リモートサーバーへのNTLM認証がブロックされていた。`1`（すべて監査）を設定するように修正した。すべて拒否は意図的なポリシーの場合もあるため、既存の`2`は対話モードで確認した場合にのみ変更する。`-Auto`ではそのまま残し、監査に切り替えるコマンドを表示する。 (#521) (@YamatoSecurity)
+- 設定ファイルを読み込めない場合に`audit-settings`が、ダウンロードや保存に失敗した場合に`update-rules`が成功扱いになる問題を修正した。パスに角かっこが含まれる場合もファイルを正しく更新できるようにした。 (#522) (@YamatoSecurity)
 
 ## 3.0.0 [2026/12/13] - IIS Armageddon リリース
 

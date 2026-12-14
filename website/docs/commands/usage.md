@@ -12,6 +12,8 @@ subcategory result. Deprecated and unsupported object-access rules are excluded.
 `-Debug` uses cached policy data and marks live SACL coverage unknown. The ideal Navigator
 layer remains a policy projection.
 
+Check the exit code before using the CSV reports. If `audit-settings` cannot load `security_rules.json`, it exits with code `1`. Reports from an earlier run may still be present.
+
 ### `audit-settings` command examples
 Check with the default Yamato Security's recommended settings and save results to CSV:  
 ```
@@ -564,3 +566,6 @@ Update WELA's Sigma rules config files:
 ```
 ./WELA.ps1 update-rules
 ```
+
+WELA downloads all four files before replacing any of them. If a download fails, `update-rules` exits with code `1` and leaves the existing configuration files unchanged.
+With the single-file `WELA.ps1`, `update-rules` saves the files in a `config` folder next to the script, and WELA uses them instead of the built-in copies.

@@ -3,15 +3,17 @@
 !!! info
     This page mirrors the project [`CHANGELOG.md`](https://github.com/Yamato-Security/WELA/blob/main/CHANGELOG.md). See the [Releases page](https://github.com/Yamato-Security/WELA/releases) for downloads.
 
-## 3.1.0 [2026/xx/xx] - IIS Armageddon Release
+## 3.1.0 [2026/12/14] - IIS Armageddon Release
 
 **Improvements:**
 
 - Added automatic backups to `configure` and support for `-Action Backup`, `-Action ListBackups` and `-Action Restore -Backup <ID>`. Restore all or selected event log, registry, audit policy and AD CS settings on the original computer. (#520) (@YamatoSecurity)
+- Releases now also include a single-file `WELA.ps1` with the config files built in, so there is only one file to copy. The release zip still keeps them in a `config` folder, so PowerShell script block logging records only the script. A `config` folder next to the single file takes precedence, including files that `update-rules` downloads. (#522) (@YamatoSecurity)
 
 **Bug Fixes:**
 
 - `configure` set outgoing NTLM traffic (`RestrictSendingNTLMTraffic`) to `2` (Deny all), which blocks NTLM authentication to remote servers. It now sets `1` (Audit all). Because Deny all can be an intentional policy, an existing `2` is replaced only when an operator confirms it interactively. `-Auto` keeps it and prints the command to switch to auditing. (#521) (@YamatoSecurity)
+- Fixed incorrect success reports when `audit-settings` could not read the rules or `update-rules` failed to download or save a file. Updates now work in folders with square brackets in their names. (#522) (@YamatoSecurity)
 
 ## 3.0.0 [2026/12/13] - IIS Armageddon Release
 

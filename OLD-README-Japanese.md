@@ -62,7 +62,7 @@ WELAはこうした課題を洗い出し、Windowsイベントログ設定改善
       - [`configure` command examples](#configure-command-examples)
   - [update-rules](#update-rules)
       - [`update-rules` command examples](#update-rules-command-examples)
-- [Windowsイベントログの監査設定に関するその他の参考資料](#windowsイベントログの監査設定に関するその他の参考資料)
+- [Windowsイベントログの監査設定に関するその他の参考資料](#audit-resources)
 - [貢献](#貢献)
 - [不具合の報告](#不具合の報告)
 - [ライセンス](#ライセンス)
@@ -108,7 +108,7 @@ WELAはこうした課題を洗い出し、Windowsイベントログ設定改善
 [リリースページ](https://github.com/Yamato-Security/wela/releases)から最新の安定版WELAをダウンロードしてください。
 
 # WELAの実行
-1.  [release zip file](https://github.com/Yamato-Security/wela/releases)を展開する。
+1.  [release zip file](https://github.com/Yamato-Security/wela/releases)を展開するか、単一ファイルの`WELA.ps1`をコピーする。zipでは設定ファイルが`config`フォルダーにあるため、PowerShellのスクリプトブロックログに記録されるのはスクリプトだけです。単一ファイルは設定を組み込んでいるため、実行するたびに1.7 MBのファイル全体が記録されます。
 2. **Administrator権限**でPowerShellを開く。
 3. `./WELA.ps1 help`を実行する
 
@@ -122,6 +122,8 @@ WELAはこうした課題を洗い出し、Windowsイベントログ設定改善
 ## audit-settings
 `audit-settings`コマンドは、Windowsイベントログ監査ポリシー設定を評価し、[Yamato Security](https://github.com/Yamato-Security/EnableWindowsLogSettings)、[Microsoft(Sever/Client)](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/audit-policy-recommendations)、[Australian Signals Directorate (ASD)](https://www.cyber.gov.au/resources-business-and-government/maintaining-devices-and-systems/system-hardening-and-administration/system-monitoring/windows-event-logging-and-forwarding)の推奨設定と比較します。
 RuleCountは、そのカテゴリ内のイベントを検出できる[Sigmaルール](https://github.com/SigmaHQ/sigma)の数を示します。
+
+CSVを使う前に終了コードを確認してください。`security_rules.json`を読み込めなかった場合、`audit-settings`は終了コード`1`を返します。以前の実行で作成したCSVが残っていることがあります。
 
 #### `audit-settings` command examples
 YamatoSecurityの推奨設定でチェックし、CSV形式で保存する:
@@ -220,6 +222,10 @@ WELAのSigmaルール設定ファイルを更新する:
 ```
 ./WELA.ps1 update-rules
 ```
+
+4つのファイルすべてをダウンロードしてから設定ファイルを置き換えます。ダウンロードに失敗すると、既存の設定ファイルを変更せずに終了コード`1`を返します。
+
+<a id="audit-resources"></a>
 
 # Windowsイベントログの監査設定に関するその他の参考資料
 

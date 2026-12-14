@@ -24,6 +24,29 @@ $AuditpolTxtPath    = Join-Path $ScriptRoot "auditpol.txt"
 $SaclTargetsPath    = Join-Path $ScriptRoot "config/audit_sacl_targets.json"
 $SaclRulesPath      = Join-Path $ScriptRoot "config/audit_sacl_rules.csv"
 
+# Single-file releases replace the next line with the config files that WELA
+# reads (tools/build_single_file.py). A file in the config folder beside the
+# script takes precedence, including files that update-rules downloads.
+$WelaEmbeddedConfig = @{}
+$WelaConfigNotices = @{}
+
+function Get-WelaConfigText {
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction Stop) {
+        $name = Split-Path -Leaf $Path
+        if ($script:WelaEmbeddedConfig.ContainsKey($name) -and -not $script:WelaConfigNotices.ContainsKey($name)) {
+            $script:WelaConfigNotices[$name] = $true
+            Write-Host "[INFO] Using $Path instead of the copy built into WELA.ps1." -ForegroundColor DarkYellow
+        }
+        $text = Get-Content -LiteralPath $Path -Encoding UTF8 -Raw -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($text)) { throw "Empty config file: $Path" }
+        return $text
+    }
+    $name = Split-Path -Leaf $Path
+    if ($script:WelaEmbeddedConfig.ContainsKey($name)) { return $script:WelaEmbeddedConfig[$name] }
+    throw "Missing config: $Path. Run './WELA.ps1 update-rules' to download it, or reinstall WELA."
+}
+
 class WELA {
     static [array] $Levels = @('critical', 'high', 'medium', 'low', 'informational')
     [string] $Category
@@ -190,11 +213,11 @@ function GetAuditpol {
     # auditpol /r の出力は CRCRLF や chcp の行が混ざるため、行数の決め打ちはせず
     # 「GUIDらしき列を持つ行」だけを拾う。権限不足時のエラー行なども自然に無視される。
     $mapping = @{}
-    if (-not (Test-Path -Path $script:AuditpolTxtPath)) {
+    if (-not (Test-Path -LiteralPath $script:AuditpolTxtPath -ErrorAction Stop)) {
         Write-Host "[ERROR] Audit policy output not found: $script:AuditpolTxtPath" -ForegroundColor Red
         return $mapping
     }
-    Get-Content -Path $script:AuditpolTxtPath | ForEach-Object {
+    Get-Content -LiteralPath $script:AuditpolTxtPath -ErrorAction Stop | ForEach-Object {
         if ([string]::IsNullOrWhiteSpace($_)) {
             return
         }
@@ -232,7 +255,7 @@ function CollectAuditpol {
     param ([switch] $UseCached)
 
     if ($UseCached) {
-        return (Test-Path -Path $script:AuditpolTxtPath)
+        return (Test-Path -LiteralPath $script:AuditpolTxtPath -ErrorAction Stop)
     }
     try {
         Start-Process -FilePath "cmd.exe" `
@@ -242,7 +265,7 @@ function CollectAuditpol {
         Write-Host "[ERROR] Failed to run auditpol: $_" -ForegroundColor Red
         return $false
     }
-    if (-not (Test-Path -Path $script:AuditpolTxtPath)) {
+    if (-not (Test-Path -LiteralPath $script:AuditpolTxtPath -ErrorAction Stop)) {
         return $false
     }
     # 権限不足などで1件も取得できていないケースを検出する
@@ -264,10 +287,7 @@ function AsArray {
 }
 
 function GetBaselineConfig {
-    if (-not (Test-Path -Path $script:BaselineConfigPath)) {
-        throw "Baseline config not found: $script:BaselineConfigPath"
-    }
-    return Get-Content -Path $script:BaselineConfigPath -Raw | ConvertFrom-Json
+    return Get-WelaConfigText $script:BaselineConfigPath | ConvertFrom-Json -ErrorAction Stop
 }
 
 function GetBaselineNames {
@@ -612,7 +632,7 @@ function Get-WelaSaclReport {
     $map = @()
     $problem = ''
     try {
-        $map = @(Import-Csv -LiteralPath $script:SaclRulesPath -Encoding UTF8 -ErrorAction Stop)
+        $map = @(Get-WelaConfigText $script:SaclRulesPath | ConvertFrom-Csv)
         if ($UseCached -or -not (TestWindows)) { throw 'Cached or non-Windows audit. Live SACLs are unknown.' }
         if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell to audit both registry views.' }
         $config = Read-WelaSaclCatalog
@@ -661,7 +681,7 @@ function Write-WelaSaclSummary {
 
 function Invoke-WelaSaclAuditing {
     param([string]$OutType)
-    $rules = Get-Content -Raw -LiteralPath $script:SecurityRulesPath -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+    $rules = Get-WelaConfigText $script:SecurityRulesPath | ConvertFrom-Json -ErrorAction Stop
     $report = Get-WelaSaclReport @(Get-WelaSaclRules $rules)
     if ($OutType -eq 'csv' -and -not $report.Problem) {
         $targetCsv = Join-Path $script:ScriptRoot 'WELA-Sacl-Targets.csv'
@@ -687,11 +707,10 @@ function AuditLogSetting {
     )
 
     if (-not $debug -and -not (TestAdministrator)) {
-        Write-Host "[ERROR] 'audit-settings' needs Administrator privileges to read the audit policy." -ForegroundColor Red
-        return
+        throw "'audit-settings' needs Administrator privileges to read the audit policy."
     }
     if (-not (CollectAuditpol -UseCached:$debug)) {
-        return
+        throw "Could not read the audit policy from $script:AuditpolTxtPath."
     }
 
     $enabledguid = [System.Collections.Generic.HashSet[string]]::new()
@@ -700,11 +719,13 @@ function AuditLogSetting {
             [void]$enabledguid.Add($guid.Key)
         }
     }
-    if (-not (Test-Path -Path $script:SecurityRulesPath)) {
-        Write-Host "[ERROR] Detection rules not found: $script:SecurityRulesPath" -ForegroundColor Red
-        return
+    # Let callers detect a failed audit before they consume reports from a prior run.
+    try {
+        $all_rules = Get-WelaConfigText $script:SecurityRulesPath | ConvertFrom-Json -ErrorAction Stop
+        if (-not $all_rules) { throw 'No detection rules found.' }
+    } catch {
+        throw "Cannot load security_rules.json. $($_.Exception.Message)"
     }
-    $all_rules = Get-Content -LiteralPath $script:SecurityRulesPath -Encoding UTF8 -Raw | ConvertFrom-Json
     $all_rules | ForEach-Object {
         $_ | Add-Member -MemberType NoteProperty -Name "applicable" -Value $false
         $_ | Add-Member -MemberType NoteProperty -Name "ideal" -Value $false
@@ -840,9 +861,9 @@ function AuditLogSetting {
     $currentJson = Join-Path $script:ScriptRoot "mitre-ttp-navigator-current.json"
     $idealJson   = Join-Path $script:ScriptRoot "mitre-ttp-navigator-ideal.json"
 
-    $auditResult | Select-Object -Property Category, SubCategory, RuleCount, UsableRuleCount, RuleCountByLevel, DefaultSetting, CurrentSetting, RecommendedSetting, Volume, Note | Export-Csv -Path $auditCsv -NoTypeInformation
-    $usableRules   | Select-Object title, level, service, category, description, id, SourceStatus, SaclStatus, SaclReason | Export-Csv -Path $usableCsv -NoTypeInformation
-    $unUsableRules | Select-Object title, level, service, category, description, id, SourceStatus, SaclStatus, SaclReason | Export-Csv -Path $unusableCsv -NoTypeInformation
+    $auditResult | Select-Object -Property Category, SubCategory, RuleCount, UsableRuleCount, RuleCountByLevel, DefaultSetting, CurrentSetting, RecommendedSetting, Volume, Note | Export-Csv -LiteralPath $auditCsv -NoTypeInformation -ErrorAction Stop
+    $usableRules   | Select-Object title, level, service, category, description, id, SourceStatus, SaclStatus, SaclReason | Export-Csv -LiteralPath $usableCsv -NoTypeInformation -ErrorAction Stop
+    $unUsableRules | Select-Object title, level, service, category, description, id, SourceStatus, SaclStatus, SaclReason | Export-Csv -LiteralPath $unusableCsv -NoTypeInformation -ErrorAction Stop
 
     if ($outType -eq "gui") {
         $usableRules   | Select-Object title, level, service, category, description, id, SourceStatus, SaclStatus, SaclReason | Out-GridView -Title "Usable Detection Rules"
@@ -1135,7 +1156,7 @@ function Export-MitreHeatmap {
     }
 
     # PowerShell 5.1 の Out-File 既定は UTF-16LE で、ATT&CK Navigator が読めないため UTF-8 で書く
-    $heatmap | ConvertTo-Json -Depth 10 | Out-File -FilePath $OutputPath -Encoding utf8
+    $heatmap | ConvertTo-Json -Depth 10 | Out-File -LiteralPath $OutputPath -Encoding utf8 -ErrorAction Stop
 }
 
 
@@ -1251,13 +1272,14 @@ function AuditFileSize {
     }
 
     $fileSizeCsv = Join-Path $script:ScriptRoot "WELA-FileSize-Result.csv"
-    $results | Export-Csv -Path $fileSizeCsv -NoTypeInformation
+    $results | Export-Csv -LiteralPath $fileSizeCsv -NoTypeInformation -ErrorAction Stop
     Write-Host ""
     Write-Host "Audit file size result saved to: $fileSizeCsv"
 }
 
 
 function UpdateRules {
+    $ErrorActionPreference = 'Stop'
     $baseUrl = "https://raw.githubusercontent.com/Yamato-Security/WELA/main/config"
     $downloads = @(
         @{ Url = "$baseUrl/eid_subcategory_mapping.csv"; Path = $script:EidMappingPath },
@@ -1266,30 +1288,45 @@ function UpdateRules {
         @{ Url = "$baseUrl/audit_sacl_rules.csv";        Path = $script:SaclRulesPath }
     )
 
-    $failed = 0
-    foreach ($item in $downloads) {
-        Write-Host "Downloading $($item.Url)"
-        # 途中で失敗しても既存の設定ファイルを壊さないよう、一時ファイルに落としてから差し替える
-        $tempPath = "$($item.Path).download"
-        try {
-            Invoke-WebRequest -Uri $item.Url -OutFile $tempPath -UseBasicParsing -ErrorAction Stop
-            Move-Item -Path $tempPath -Destination $item.Path -Force
-            Write-Host "Saved to $($item.Path)" -ForegroundColor Green
-        }
-        catch {
-            $failed++
-            Write-Host "[ERROR] Failed to download $($item.Url): $_" -ForegroundColor Red
-            Write-Host "        $($item.Path) was left unchanged." -ForegroundColor Red
-        }
-        finally {
-            if (Test-Path -Path $tempPath) {
-                Remove-Item -Path $tempPath -Force -ErrorAction SilentlyContinue
+    # A single-file release has no config folder until the first update.
+    $configDir = Split-Path -Parent $script:SecurityRulesPath
+    [void][IO.Directory]::CreateDirectory($configDir)
+    $updateId = [guid]::NewGuid().ToString('N')
+    try {
+        # Download the complete set before changing any active file. Never mix a
+        # fresh rules file with old mappings because the last download failed.
+        foreach ($item in $downloads) {
+            if ([IO.Directory]::Exists($item.Path)) { throw "Expected a file at $($item.Path), found a directory." }
+            $item.TempPath = "$($item.Path).$updateId.download"
+            Write-Host "Downloading $($item.Url)"
+            try {
+                Invoke-WebRequest -Uri $item.Url -OutFile $item.TempPath -UseBasicParsing -ErrorAction Stop
+                $file = Get-Item -LiteralPath $item.TempPath -ErrorAction Stop
+                if ($file.Length -eq 0) { throw 'The downloaded file is empty.' }
+            } catch {
+                throw "Failed to download $($item.Url). No configuration files were changed. $_"
             }
         }
-        Write-Host ""
+
+        foreach ($item in $downloads) {
+            # File operations treat brackets literally and throw on failure.
+            # Replace existing files in place without deleting them first.
+            if ([IO.File]::Exists($item.Path)) {
+                [IO.File]::Replace($item.TempPath, $item.Path, [NullString]::Value)
+            } else {
+                [IO.File]::Move($item.TempPath, $item.Path)
+            }
+            Write-Host "Saved to $($item.Path)" -ForegroundColor Green
+        }
+    } finally {
+        foreach ($item in $downloads) {
+            if ($item.ContainsKey('TempPath') -and [IO.File]::Exists($item.TempPath)) {
+                Remove-Item -LiteralPath $item.TempPath -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
-    if ($failed -gt 0) {
-        Write-Host "$failed of $($downloads.Count) file(s) could not be updated." -ForegroundColor Red
+    if ($script:WelaEmbeddedConfig.Count) {
+        Write-Host "Updated files in $configDir take precedence over the copies built into WELA.ps1."
     }
 }
 
@@ -1939,10 +1976,7 @@ $logo = @"
 "@
 
 function Read-WelaSaclCatalog {
-    if (-not (Test-Path -LiteralPath $script:SaclTargetsPath -PathType Leaf -ErrorAction Stop)) {
-        throw "Missing config: $script:SaclTargetsPath. Run './WELA.ps1 update-rules' to download it, or reinstall WELA."
-    }
-    Get-Content -LiteralPath $script:SaclTargetsPath -Encoding UTF8 -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    Get-WelaConfigText $script:SaclTargetsPath | ConvertFrom-Json -ErrorAction Stop
 }
 
 # Use the same target definitions for configuration and verification. The optional
@@ -4487,12 +4521,16 @@ switch ($Cmd.ToLower()) {
             Write-Host ""
             return
         }
-        $validGuides = GetBaselineNames
-        if (-not ($validGuides -contains $Baseline)) {
-            Write-Host "Invalid Guide specified. Valid options are: $($validGuides -join ', ')."
-            break
+        try {
+            $validGuides = GetBaselineNames
+            if ($validGuides -notcontains $Baseline) {
+                throw "Invalid Guide specified. Valid options are: $($validGuides -join ', ')."
+            }
+            AuditLogSetting -outType $OutType -Baseline $Baseline -debug:$Debug
+        } catch {
+            # A terminating error also stops callers that invoke WELA with &.
+            throw "Audit failed. $($_.Exception.Message)"
         }
-        AuditLogSetting -outType $OutType -Baseline $Baseline -debug:$Debug
     }
     "audit-filesize" {
         if ($Help){
