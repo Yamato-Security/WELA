@@ -62,7 +62,7 @@ WELAはこうした課題を洗い出し、Windowsイベントログ設定改善
       - [`configure` command examples](#configure-command-examples)
   - [update-rules](#update-rules)
       - [`update-rules` command examples](#update-rules-command-examples)
-- [Windowsイベントログの監査設定に関するその他の参考資料](#windowsイベントログの監査設定に関するその他の参考資料)
+- [Windowsイベントログの監査設定に関するその他の参考資料](#audit-resources)
 - [貢献](#貢献)
 - [不具合の報告](#不具合の報告)
 - [ライセンス](#ライセンス)
@@ -224,6 +224,8 @@ WELAのSigmaルール設定ファイルを更新する:
 ```
 
 4つのファイルすべてをダウンロードしてから設定ファイルを置き換えます。ダウンロードに失敗すると、既存の設定ファイルを変更せずに終了コード`1`を返します。
+
+<a id="audit-resources"></a>
 
 # Windowsイベントログの監査設定に関するその他の参考資料
 
