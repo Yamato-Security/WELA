@@ -12,7 +12,7 @@
     [switch]$MigrateServiceAuditing
 )
 
-$WELAVersion     = "3.0.0"
+$WELAVersion     = "3.1.0"
 $WELAReleaseName = "IIS Armageddon Release"
 
 # 実行時のカレントディレクトリに依存しないよう、すべてスクリプトの場所を基準にする
@@ -1341,6 +1341,71 @@ function Get-WelaDomainNtlmState {
     return $state
 }
 
+function Get-WelaOutgoingNtlmState {
+    # Include the type so a REG_SZ "2" cannot be mistaken for a DWORD.
+    $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
+    if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { return 'Absent' }
+    $item = Get-ItemProperty -LiteralPath $path -ErrorAction Stop
+    $value = $item.PSObject.Properties['RestrictSendingNTLMTraffic']
+    if ($null -eq $value) { return 'Absent' }
+    if ($value.Value -is [int]) { return "DWord:$($value.Value)" }
+    return 'Unsupported'
+}
+
+function Confirm-WelaOutgoingNtlmAudit {
+    # This decision is about one observed state. The writer must check the
+    # same state again immediately before applying the operator's decision.
+    param([string]$Current, [switch]$Auto)
+    switch -CaseSensitive ($Current) {
+        'Absent'  { $description = 'Not configured (Allow all)' }
+        'DWord:0' { $description = 'Allow all (0)' }
+        'DWord:1' {
+            Write-Host '[SKIPPED] Outgoing NTLM traffic is already Audit all (1).' -ForegroundColor Yellow
+            return $false
+        }
+        'DWord:2' {
+            Write-Host '[WARN] Outgoing NTLM traffic is set to Deny all (2). This may be intentional or the result of an earlier WELA release.' -ForegroundColor DarkYellow
+            if ($Auto) {
+                Write-Host "[SKIPPED] Deny all was kept. If it was not set on purpose, change it to Audit all (1): Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' -Name RestrictSendingNTLMTraffic -Value 1 -Type DWord" -ForegroundColor Yellow
+                return $false
+            }
+            if ((Read-Host 'Change Deny all to Audit all (1), allowing outgoing NTLM authentication? (y/N)') -eq 'y') { return $true }
+            Write-Host '[SKIPPED] Deny all was kept.' -ForegroundColor Yellow
+            return $false
+        }
+        default {
+            Write-Host '[SKIPPED] Outgoing NTLM traffic has an unrecognized value or type and was left unchanged.' -ForegroundColor Yellow
+            return $false
+        }
+    }
+    Write-Host "Outgoing NTLM traffic: $description"
+    return ($Auto -or (Read-Host "Change outgoing NTLM traffic from '$description' to 'Audit all (1)'? (Y/n)") -in '','y')
+}
+
+function Set-WelaOutgoingNtlmAudit {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param ([switch]$Auto)
+    $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
+    try {
+        $before = Get-WelaOutgoingNtlmState
+        if (-not $PSCmdlet.ShouldProcess("$path\RestrictSendingNTLMTraffic", 'Set outgoing NTLM traffic to Audit all (1)')) { return }
+        if (-not (Confirm-WelaOutgoingNtlmAudit -Current $before -Auto:$Auto)) { return }
+        if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) {
+            if ($before -cne 'Absent') { throw 'The policy key disappeared. Review the current settings and retry.' }
+            New-Item -Path $path -ErrorAction Stop | Out-Null
+        }
+        # A policy refresh may have switched to Deny all while waiting for input.
+        if ((Get-WelaOutgoingNtlmState) -cne $before) {
+            throw 'Outgoing NTLM policy changed during configuration. No value was written. Review it and retry.'
+        }
+        Set-ItemProperty -LiteralPath $path -Name RestrictSendingNTLMTraffic -Value 1 -Type DWord -ErrorAction Stop
+        if ((Get-WelaOutgoingNtlmState) -cne 'DWord:1') { throw 'Read-back did not confirm Audit all (1).' }
+        Write-Host '[OK] Outgoing NTLM traffic: Audit all (1), registry value verified.' -ForegroundColor Green
+    } catch {
+        throw "Outgoing NTLM auditing: $($_.Exception.Message)"
+    }
+}
+
 function Set-WelaDomainNtlmAudit {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param ([switch]$Auto)
@@ -1697,11 +1762,13 @@ function ConfigureAuditSettings {
     # NTLM認証の監査設定
     Write-Host "Configuring NTLM Audit Settings..."
     Write-Host ""
+    # AuditReceivingNTLMTraffic 2 = Enable auditing for all accounts (incoming NTLM).
     $regPaths = @(
-        @{Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; Name = "RestrictSendingNTLMTraffic"; Value = 2},
         @{Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; Name = "AuditReceivingNTLMTraffic"; Value = 2}
     )
     Set-RegistryConfig -RegPaths $regPaths -Auto:$Auto
+
+    Set-WelaOutgoingNtlmAudit -Auto:$Auto
 
     Set-WelaDomainNtlmAudit -Auto:$Auto
 
@@ -4429,6 +4496,12 @@ switch ($Cmd.ToLower()) {
     }
 
     "configure" {
+        # Simple scripts can bind an unsupported switch positionally. Fail
+        # before discovery or any writes, including for -Auto -WhatIf.
+        if ($args.Count -or $PSBoundParameters.ContainsKey('OutType')) {
+            Write-Host '[ERROR] Unexpected arguments for configure. Use configure -Help. The command does not support -WhatIf.' -ForegroundColor Red
+            exit 1
+        }
         if ($Help){
             Write-Host "Configure Windows Event Log audit settings based on the YamatoSecurity baseline"
             Write-Host ""
@@ -4446,7 +4519,11 @@ switch ($Cmd.ToLower()) {
             Write-Host "Re-run with '-Baseline YamatoSecurity' (or omit -Baseline) if that is what you want."
             break
         }
-        ConfigureAuditSettings -Auto:$Auto -Debug:$Debug
+        try { ConfigureAuditSettings -Auto:$Auto -Debug:$Debug }
+        catch {
+            Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+            exit 1
+        }
     }
 
     { $_ -in 'audit-iis','audit-sacl','configure-iis','configure-sacl' } {

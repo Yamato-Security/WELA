@@ -56,6 +56,24 @@ usual confirmation prompt or `-Auto` and are verified by a registry read-back.
 `audit-settings` includes role applicability and the current value in its console
 and CSV output. Incoming and outgoing NTLM controls are separate from this policy.
 
+Outgoing NTLM traffic (`RestrictSendingNTLMTraffic`) is set to `1` (**Audit all**). Windows then
+logs NTLM authentication to remote servers in `Microsoft-Windows-NTLM/Operational` without
+blocking it. WELA 3.0.0 and earlier set this value to `2` (**Deny all**) by mistake, which blocks
+NTLM authentication to remote servers. Because Deny all can also be an intentional policy,
+`configure` doesn't replace an existing `2` on its own: `-Auto` keeps it and prints the command to
+change it, and an interactive run asks first, defaulting to No. To return a host that an earlier
+WELA version configured to auditing, run:
+
+```powershell
+Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' -Name RestrictSendingNTLMTraffic -Value 1 -Type DWord
+```
+
+Incoming NTLM auditing (`AuditReceivingNTLMTraffic`) is set to `2` (**Enable auditing for all accounts**).
+
+WELA checks the outgoing NTLM setting again before writing. If it has changed, review
+Group Policy and run the command again. An outgoing NTLM read, write or verification
+failure returns exit code `1`. The `configure` command rejects `-WhatIf` before any changes.
+
 The [Microsoft NTLM auditing guidance](https://learn.microsoft.com/en-us/defender-for-identity/deploy/configure-windows-event-collection#configure-ntlm-auditing)
 describes the policy and event collection prerequisites. A registry read-back
 does not prove that events were generated, and GPO or MDM may overwrite a local
