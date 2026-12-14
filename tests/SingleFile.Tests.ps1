@@ -107,6 +107,14 @@ $null = Get-WelaConfigText $SecurityRulesPath
         return $text
     }
 
+    # Callers that stop on errors must not continue with stale reports.
+    $caller = Join-Path $work 'caller.ps1'
+    Set-Content -LiteralPath $caller -Encoding UTF8 -Value @'
+param([string]$Wela)
+$ErrorActionPreference = 'Stop'
+& $Wela audit-settings -Baseline YamatoSecurity -Debug
+'Consuming audit reports'
+'@
     # An unreadable override must fail the audit, even with a valid embedded copy.
     foreach ($dir in $single, $zip) {
         $rules = Join-Path $dir 'config/security_rules.json'
@@ -121,9 +129,19 @@ $null = Get-WelaConfigText $SecurityRulesPath
         try {
             $text = Invoke-TestCommand @((Join-Path $dir 'WELA.ps1'), 'audit-settings', '-Baseline', 'YamatoSecurity', '-Debug') 1
             Assert ($text -match 'security_rules\.json' -and $text -notmatch 'Audit check result saved') 'The error identifies the unreadable rules file.'
+            $text = Invoke-TestCommand @($caller, (Join-Path $dir 'WELA.ps1')) 1
+            Assert ($text -notmatch 'Consuming audit reports') 'The calling script stops before reading stale reports.'
             Assert ([IO.File]::ReadAllText($report) -eq 'previous run') 'A failed audit leaves the previous report untouched.'
         } finally { $lock.Dispose() }
     }
+
+    # If the first CSV cannot be written, the other reports must stay untouched.
+    $blockedReport = Join-Path $single 'WELA-Audit-Result.csv'
+    [IO.File]::Delete($blockedReport)
+    [void][IO.Directory]::CreateDirectory($blockedReport)
+    $text = Invoke-TestCommand @((Join-Path $single 'WELA.ps1'), 'audit-settings', '-Baseline', 'YamatoSecurity', '-Debug') 1
+    Assert ($text -notmatch 'Audit check result saved') 'A blocked export must not report success.'
+    Assert ([IO.File]::ReadAllText((Join-Path $single 'UsableRules.csv')) -eq 'previous run') 'The next CSV was not overwritten.'
 
     # Brackets are literal directory characters. Stub downloads locally, including
     # an interrupted final request after the other three files have downloaded.
@@ -149,7 +167,6 @@ function Invoke-WebRequest {
     [IO.File]::Copy((Join-Path $Fixtures $name), $OutFile)
 }
 & $Wela update-rules
-exit $LASTEXITCODE
 '@
     $config = Join-Path $install 'config'
     $fixtures = Join-Path $repo 'config'
@@ -181,3 +198,5 @@ exit $LASTEXITCODE
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 "PASS: $script:assertions single-file assertions."
+# GitHub Actions otherwise returns the last child process's expected failure.
+exit 0

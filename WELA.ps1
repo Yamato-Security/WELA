@@ -4528,8 +4528,8 @@ switch ($Cmd.ToLower()) {
             }
             AuditLogSetting -outType $OutType -Baseline $Baseline -debug:$Debug
         } catch {
-            Write-Host "[ERROR] $_" -ForegroundColor Red
-            exit 1
+            # A terminating error also stops callers that invoke WELA with &.
+            throw "Audit failed. $($_.Exception.Message)"
         }
     }
     "audit-filesize" {
@@ -4718,11 +4718,7 @@ switch ($Cmd.ToLower()) {
             Write-Host ""
             return
         }
-        try { UpdateRules }
-        catch {
-            Write-Host "[ERROR] $_" -ForegroundColor Red
-            exit 1
-        }
+        UpdateRules
     }
     "version" {
         # バージョンはバナーで表示済みなので、ここでは何もしない
