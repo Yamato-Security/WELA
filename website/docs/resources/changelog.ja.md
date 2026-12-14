@@ -3,7 +3,7 @@
 !!! info "情報"
     このページはプロジェクトの [`CHANGELOG.md`](https://github.com/Yamato-Security/WELA/blob/main/CHANGELOG-Japanese.md) を反映したものです。ダウンロードは [リリースページ](https://github.com/Yamato-Security/WELA/releases) をご覧ください。
 
-## 3.1.0 [2026/xx/xx] - IIS Armageddon リリース
+## 3.1.0 [2026/12/14] - IIS Armageddon リリース
 
 **改善:**
 

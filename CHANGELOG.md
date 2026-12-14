@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 3.1.0 [2026/xx/xx] - IIS Armageddon Release
+## 3.1.0 [2026/12/14] - IIS Armageddon Release
 
 **Improvements:**
 
