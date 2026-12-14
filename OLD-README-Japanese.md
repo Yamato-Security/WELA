@@ -108,7 +108,7 @@ WELAはこうした課題を洗い出し、Windowsイベントログ設定改善
 [リリースページ](https://github.com/Yamato-Security/wela/releases)から最新の安定版WELAをダウンロードしてください。
 
 # WELAの実行
-1.  [release zip file](https://github.com/Yamato-Security/wela/releases)を展開する。
+1.  [release zip file](https://github.com/Yamato-Security/wela/releases)を展開するか、単一ファイルの`WELA.ps1`をコピーする。zipでは設定ファイルが`config`フォルダーにあるため、PowerShellのスクリプトブロックログに記録されるのはスクリプトだけです。単一ファイルは設定を組み込んでいるため、実行するたびに1.7 MBのファイル全体が記録されます。
 2. **Administrator権限**でPowerShellを開く。
 3. `./WELA.ps1 help`を実行する
 

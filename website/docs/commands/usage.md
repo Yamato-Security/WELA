@@ -564,3 +564,4 @@ Update WELA's Sigma rules config files:
 ```
 ./WELA.ps1 update-rules
 ```
+With the single-file `WELA.ps1`, `update-rules` saves the files in a `config` folder next to the script, and WELA uses them instead of the built-in copies.

@@ -1,0 +1,36 @@
+name: Single-file build
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'WELA.ps1'
+      - 'config/**'
+      - 'tools/build_single_file.py'
+      - 'tests/SingleFile.Tests.ps1'
+      - '.github/workflows/single-file.yml'
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  single-file:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        engine: [powershell, pwsh]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the single-file WELA.ps1
+        shell: pwsh
+        run: python tools/build_single_file.py --output "$env:RUNNER_TEMP/single/WELA.ps1"
+      - name: Compare with the zip layout in Windows PowerShell 5.1
+        if: matrix.engine == 'powershell'
+        shell: powershell
+        run: ./tests/SingleFile.Tests.ps1 -SingleFile "$env:RUNNER_TEMP/single/WELA.ps1"
+      - name: Compare with the zip layout in PowerShell 7
+        if: matrix.engine == 'pwsh'
+        shell: pwsh
+        run: ./tests/SingleFile.Tests.ps1 -SingleFile "$env:RUNNER_TEMP/single/WELA.ps1"

@@ -5,6 +5,7 @@
 **Improvements:**
 
 - Added automatic backups to `configure` and support for `-Action Backup`, `-Action ListBackups` and `-Action Restore -Backup <ID>`. Restore all or selected event log, registry, audit policy and AD CS settings on the original computer. (#520) (@YamatoSecurity)
+- Releases now also include a single-file `WELA.ps1` with the config files built in, so there is only one file to copy. The release zip still keeps them in a `config` folder, so PowerShell script block logging records only the script. A `config` folder next to the single file takes precedence, including files that `update-rules` downloads. (#522) (@YamatoSecurity)
 
 **Bug Fixes:**
 

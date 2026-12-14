@@ -6,8 +6,11 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSS
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
 $class = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.TypeDefinitionAst] -and $node.Name -eq 'WELA' }, $true)
 . ([scriptblock]::Create($class.Extent.Text))
-$definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'AuditLogSetting' }, $true)
-. ([scriptblock]::Create($definition.Extent.Text))
+foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in 'AuditLogSetting','Get-WelaConfigText' }, $true)) {
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
+$script:WelaEmbeddedConfig = @{}
+$script:WelaConfigNotices = @{}
 
 $script:assertions = 0
 function Assert-Equal($Actual, $Expected, [string]$Message) {

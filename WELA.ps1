@@ -24,6 +24,27 @@ $AuditpolTxtPath    = Join-Path $ScriptRoot "auditpol.txt"
 $SaclTargetsPath    = Join-Path $ScriptRoot "config/audit_sacl_targets.json"
 $SaclRulesPath      = Join-Path $ScriptRoot "config/audit_sacl_rules.csv"
 
+# Single-file releases replace the next line with the config files that WELA
+# reads (tools/build_single_file.py). A file in the config folder beside the
+# script takes precedence, including files that update-rules downloads.
+$WelaEmbeddedConfig = @{}
+$WelaConfigNotices = @{}
+
+function Get-WelaConfigText {
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction Stop) {
+        $name = Split-Path -Leaf $Path
+        if ($script:WelaEmbeddedConfig.ContainsKey($name) -and -not $script:WelaConfigNotices.ContainsKey($name)) {
+            $script:WelaConfigNotices[$name] = $true
+            Write-Host "[INFO] Using $Path instead of the copy built into WELA.ps1." -ForegroundColor DarkYellow
+        }
+        return Get-Content -LiteralPath $Path -Encoding UTF8 -Raw -ErrorAction Stop
+    }
+    $name = Split-Path -Leaf $Path
+    if ($script:WelaEmbeddedConfig.ContainsKey($name)) { return $script:WelaEmbeddedConfig[$name] }
+    throw "Missing config: $Path. Run './WELA.ps1 update-rules' to download it, or reinstall WELA."
+}
+
 class WELA {
     static [array] $Levels = @('critical', 'high', 'medium', 'low', 'informational')
     [string] $Category
@@ -264,10 +285,7 @@ function AsArray {
 }
 
 function GetBaselineConfig {
-    if (-not (Test-Path -Path $script:BaselineConfigPath)) {
-        throw "Baseline config not found: $script:BaselineConfigPath"
-    }
-    return Get-Content -Path $script:BaselineConfigPath -Raw | ConvertFrom-Json
+    return Get-WelaConfigText $script:BaselineConfigPath | ConvertFrom-Json
 }
 
 function GetBaselineNames {
@@ -612,7 +630,7 @@ function Get-WelaSaclReport {
     $map = @()
     $problem = ''
     try {
-        $map = @(Import-Csv -LiteralPath $script:SaclRulesPath -Encoding UTF8 -ErrorAction Stop)
+        $map = @(Get-WelaConfigText $script:SaclRulesPath | ConvertFrom-Csv)
         if ($UseCached -or -not (TestWindows)) { throw 'Cached or non-Windows audit. Live SACLs are unknown.' }
         if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell to audit both registry views.' }
         $config = Read-WelaSaclCatalog
@@ -661,7 +679,7 @@ function Write-WelaSaclSummary {
 
 function Invoke-WelaSaclAuditing {
     param([string]$OutType)
-    $rules = Get-Content -Raw -LiteralPath $script:SecurityRulesPath -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+    $rules = Get-WelaConfigText $script:SecurityRulesPath | ConvertFrom-Json
     $report = Get-WelaSaclReport @(Get-WelaSaclRules $rules)
     if ($OutType -eq 'csv' -and -not $report.Problem) {
         $targetCsv = Join-Path $script:ScriptRoot 'WELA-Sacl-Targets.csv'
@@ -700,11 +718,12 @@ function AuditLogSetting {
             [void]$enabledguid.Add($guid.Key)
         }
     }
-    if (-not (Test-Path -Path $script:SecurityRulesPath)) {
-        Write-Host "[ERROR] Detection rules not found: $script:SecurityRulesPath" -ForegroundColor Red
+    try { $rulesText = Get-WelaConfigText $script:SecurityRulesPath }
+    catch {
+        Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
         return
     }
-    $all_rules = Get-Content -LiteralPath $script:SecurityRulesPath -Encoding UTF8 -Raw | ConvertFrom-Json
+    $all_rules = $rulesText | ConvertFrom-Json
     $all_rules | ForEach-Object {
         $_ | Add-Member -MemberType NoteProperty -Name "applicable" -Value $false
         $_ | Add-Member -MemberType NoteProperty -Name "ideal" -Value $false
@@ -1266,6 +1285,15 @@ function UpdateRules {
         @{ Url = "$baseUrl/audit_sacl_rules.csv";        Path = $script:SaclRulesPath }
     )
 
+    # A single-file release has no config folder until the first update.
+    $configDir = Split-Path -Parent $script:SecurityRulesPath
+    if (-not (Test-Path -LiteralPath $configDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $configDir -ErrorAction Stop | Out-Null
+    }
+    if ($script:WelaEmbeddedConfig.Count) {
+        Write-Host "Downloaded files are saved in $configDir and take precedence over the copies built into WELA.ps1."
+        Write-Host ""
+    }
     $failed = 0
     foreach ($item in $downloads) {
         Write-Host "Downloading $($item.Url)"
@@ -1939,10 +1967,7 @@ $logo = @"
 "@
 
 function Read-WelaSaclCatalog {
-    if (-not (Test-Path -LiteralPath $script:SaclTargetsPath -PathType Leaf -ErrorAction Stop)) {
-        throw "Missing config: $script:SaclTargetsPath. Run './WELA.ps1 update-rules' to download it, or reinstall WELA."
-    }
-    Get-Content -LiteralPath $script:SaclTargetsPath -Encoding UTF8 -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    Get-WelaConfigText $script:SaclTargetsPath | ConvertFrom-Json -ErrorAction Stop
 }
 
 # Use the same target definitions for configuration and verification. The optional

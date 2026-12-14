@@ -336,3 +336,4 @@ WELAのSigmaルール設定ファイルを更新する:
 ```
 ./WELA.ps1 update-rules
 ```
+単一ファイルの`WELA.ps1`では、`update-rules`はスクリプトと同じ場所の`config`フォルダーにファイルを保存します。WELAは組み込みの設定の代わりに、そのファイルを使います。

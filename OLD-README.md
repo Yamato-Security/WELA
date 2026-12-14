@@ -108,7 +108,7 @@ WELA also assesses log configurations **based on real-world Sigma rule coverage*
 Please download the latest stable version of WELA from the [Releases](https://github.com/Yamato-Security/wela/releases) page.
 
 # Running WELA
-1. Unzip the [release zip file](https://github.com/Yamato-Security/wela/releases).
+1. Unzip the [release zip file](https://github.com/Yamato-Security/wela/releases), or copy the single-file `WELA.ps1`. The zip keeps the config files in a `config` folder, so PowerShell script block logging records only the script. The single file has the config built in, and each run logs the whole 1.7 MB file.
 2. Open PowerShell with **Administrator privileges**.
 3. `./WELA.ps1 help` to run WELA and see the help usage.
 

@@ -46,12 +46,31 @@ jobs:
         run: |
           echo "artifact_name=wela-${{ github.event.inputs.release_ver }}" >> $GITHUB_OUTPUT
 
+      # The zip keeps the config folder. With PowerShell script block logging
+      # enabled, it logs only the script, not the 1.5 MB of rule data.
       - name: Upload Artifacts
         if: contains(matrix.info.os, 'windows') == true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.set_artifact_name.outputs.artifact_name }}
           path: release-binaries/*
+
+      - name: Build single-file WELA.ps1
+        if: contains(matrix.info.os, 'windows') == true && hashFiles('tools/build_single_file.py') != ''
+        shell: pwsh
+        run: python tools/build_single_file.py --output release-single/WELA.ps1
+
+      - name: Compare the single file with the zip layout
+        if: contains(matrix.info.os, 'windows') == true && hashFiles('tools/build_single_file.py') != ''
+        shell: powershell
+        run: ./tests/SingleFile.Tests.ps1 -SingleFile release-single/WELA.ps1
+
+      - name: Upload single-file artifact
+        if: contains(matrix.info.os, 'windows') == true && hashFiles('tools/build_single_file.py') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.set_artifact_name.outputs.artifact_name }}-single-file
+          path: release-single/WELA.ps1
 
       - name: Setup node
         if: matrix.info.os == 'macos-latest'

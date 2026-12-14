@@ -8,7 +8,12 @@
 
 WELA ၏ နောက်ဆုံးထွက် တည်ငြိမ်သော ဗားရှင်းကို [Releases](https://github.com/Yamato-Security/wela/releases) စာမျက်နှာမှ ဒေါင်းလုဒ်ဆွဲပါ။
 
+ထုတ်ဝေမှုတိုင်းတွင် ဒေါင်းလုဒ် နှစ်မျိုး ရှိသည်-
+
+* **ထုတ်ဝေမှု zip** (`wela-<version>.zip`)- `WELA.ps1` နှင့် `config` ဖိုင်တွဲ ပါဝင်သည်။ script ကိုယ်တိုင်ကိုသာ မှတ်တမ်းတင်သောကြောင့် PowerShell script block များကို မှတ်တမ်းတင်သည့် ကွန်ပျူတာများတွင် ၎င်းကို အသုံးပြုပါ။
+* **ဖိုင်တစ်ခုတည်း** (`WELA.ps1`)- config ဖိုင်များ ပါဝင်ပြီးသားဖြစ်သောကြောင့် ဖိုင်တစ်ခုတည်းကိုသာ ကူးယူရန် လိုသည်။ script block logging ဖွင့်ထားပါက လုပ်ဆောင်တိုင်း 1.7 MB ဖိုင်တစ်ခုလုံးကို မှတ်တမ်းတင်သည်။ ၎င်းဘေးရှိ `config` ဖိုင်တွဲကို ပါဝင်ပြီးသား မိတ္တူများထက် ဦးစားပေးသည်။
+
 ## WELA ကို လုပ်ဆောင်ခြင်း
-1. [release zip file](https://github.com/Yamato-Security/wela/releases) ကို unzip ဖြည်ပါ။
+1. [release zip file](https://github.com/Yamato-Security/wela/releases) ကို unzip ဖြည်ပါ၊ သို့မဟုတ် ဖိုင်တစ်ခုတည်းဖြစ်သော `WELA.ps1` ကို ကူးယူပါ။
 2. **Administrator အခွင့်အရေးများ** ဖြင့် PowerShell ကို ဖွင့်ပါ။
 3. WELA ကို လုပ်ဆောင်ပြီး help အသုံးပြုနည်းကို ကြည့်ရန် `./WELA.ps1 help` ဟု ရိုက်ထည့်ပါ။
