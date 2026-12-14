@@ -54,9 +54,18 @@ Aplicar la configuración recomendada de Yamato Security (con solicitud de confi
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-Aplicar la configuración recomendada de Australian Signals Directorate sin solicitud de confirmación:
+WELA guarda una copia de los ajustes antes de modificarlos. Ejecute estos comandos como administrador para crear una copia manual y listar los identificadores. La copia no incluye los eventos.
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+Restaure los ajustes en el mismo equipo. Revise la vista previa, ya que una copia manual puede sobrescribir cambios posteriores.
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

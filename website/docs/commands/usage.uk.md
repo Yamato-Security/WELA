@@ -54,9 +54,18 @@
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-Застосування рекомендованих налаштувань Australian Signals Directorate без підтвердження:
+WELA автоматично зберігає резервну копію налаштувань перед змінами. Виконайте ці команди від імені адміністратора, щоб створити копію вручну й переглянути список ідентифікаторів. Записи подій до копії не входять.
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+Відновлюйте налаштування на тому самому комп’ютері. Перегляньте запропоновані зміни, адже відновлення з копії, створеної вручну, може перезаписати пізніші зміни.
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

@@ -1,54 +1,47 @@
-# Native outgoing NTLM test for a disposable GitHub-hosted Windows runner. It writes
-# RestrictSendingNTLMTraffic with the real registry provider and restores the original value.
+# Only exercise the outgoing NTLM target on a disposable Windows runner.
 param([switch]$AllowDisposableAuditWrite)
 $ErrorActionPreference = 'Stop'
-if (-not $AllowDisposableAuditWrite -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Explicit opt-in on a disposable GitHub-hosted Windows runner is required.' }
-$tokens = $null
-$parseErrors = $null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../WELA.ps1'), [ref]$tokens, [ref]$parseErrors)
-if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-foreach ($functionName in @('Get-WelaOutgoingNtlmState', 'Confirm-WelaOutgoingNtlmAudit', 'Set-WelaOutgoingNtlmAudit')) {
-    $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
-    . ([scriptblock]::Create($definition.Extent.Text))
+if (-not $AllowDisposableAuditWrite -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'Explicit opt-in on a disposable GitHub-hosted Windows runner is required.'
 }
-$path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
-$name = 'RestrictSendingNTLMTraffic'
-$count = 0
-function Assert($Value, $Message) { if (-not $Value) { throw "FAILED: $Message" }; $script:count++ }
-function Current { (Get-ItemProperty -LiteralPath $path).$name }
-function SetValue($Value) {
-    if ($null -eq $Value) { Remove-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue }
-    else { Set-ItemProperty -LiteralPath $path -Name $name -Value $Value -Type DWord }
+. (Join-Path $PSScriptRoot '../WELA.ps1') help 6>$null
+$outgoingTarget = @(Get-WelaBaselineTargets -Control Registry | Where-Object Name -eq 'RestrictSendingNTLMTraffic')
+if ($outgoingTarget.Count -ne 1 -or $outgoingTarget[0].Desired -cne 'DWord:1') { throw 'Unexpected outgoing NTLM target.' }
+# Scope the fixture to one value. Use the actual registry, prompts, DPAPI
+# backups, preflight, plan and verification code from the command.
+function Get-WelaBaselineTargets { $outgoingTarget[0] }
+$messages = [Collections.Generic.List[string]]::new()
+function Write-Host {
+    param([Parameter(Position=0)]$Object,$ForegroundColor)
+    $messages.Add([string]$Object)
 }
-$original = Current
+$script:count = 0
+function Assert($Value,$Message) {
+    if (-not $Value) { throw "FAILED: $Message" }
+    $script:count++
+}
+$original = Get-WelaBaselineValue $outgoingTarget[0]
 try {
-    # Test the script entry point, not just the internal ShouldProcess helper.
-    # A future regression must never change a host outside this disposable job.
-    $engine = (Get-Process -Id $PID).Path
-    $wela = Join-Path $PSScriptRoot '../WELA.ps1'
-    $PSNativeCommandUseErrorActionPreference = $false
-    foreach ($options in @(@('-Auto','-WhatIf'), @('-WhatIf','-Auto'))) {
-        SetValue 0
-        $result = & $engine -NoProfile -NonInteractive -File $wela configure @options | Out-String
-        Assert ($LASTEXITCODE -eq 1 -and $result -match 'Unexpected arguments') 'Unsupported -WhatIf is rejected at the command boundary.'
-        Assert ((Current) -eq 0) 'An invalid invocation never changes policy.'
+    foreach ($initial in 'Absent','DWord:0','DWord:2','DWord:1') {
+        if ((Get-WelaBaselineValue $outgoingTarget[0]) -cne $initial) { Set-WelaBaselineValue $outgoingTarget[0] $initial }
+        $messages.Clear()
+        ConfigureAuditSettings -Control Registry -Auto
+        $result = $messages -join [Environment]::NewLine
+        if ($initial -in 'DWord:1','DWord:2') {
+            Assert ((Get-WelaBaselineValue $outgoingTarget[0]) -ceq $initial) "Auto must keep $initial."
+            Assert ($result -notmatch 'Verified backup:') "No write for $initial."
+            continue
+        }
+        Assert ((Get-WelaBaselineValue $outgoingTarget[0]) -ceq 'DWord:1') "Audit all from $initial."
+        if ($result -notmatch 'Verified backup: (WELA-CONFIG-\d{8}-\d{6}-[a-f0-9]{12})') { throw "No backup for $initial. $result" }
+        $id = $Matches[1]
+        $snapshot = Read-WelaProtectedBackupFile $id before -Baseline
+        Assert ($snapshot.Items.Count -eq 1 -and $snapshot.Items[0].Before -ceq $initial -and $snapshot.Items[0].After -ceq 'DWord:1') 'The backup records the exact write.'
+        ConfigureAuditSettings -Action Restore -Backup $id -Auto
+        Assert ((Get-WelaBaselineValue $outgoingTarget[0]) -ceq $initial) "Restore $initial."
     }
-    foreach ($initial in @($null, 0)) {
-        SetValue $initial
-        Set-WelaOutgoingNtlmAudit -Auto
-        $after = Current
-        Assert ($after -is [int] -and $after -eq 1) "Auto sets Audit all (1) from '$initial' (got '$after')."
-        Assert ((Get-Item -LiteralPath $path).GetValueKind($name) -eq 'DWord') 'The value is a DWORD.'
-    }
-    SetValue 2
-    Set-WelaOutgoingNtlmAudit -Auto
-    Assert ((Current) -eq 2) 'Auto keeps an existing Deny all (2).'
-    SetValue 1
-    Set-WelaOutgoingNtlmAudit -Auto
-    Assert ((Current) -eq 1) 'Audit all (1) is left in place.'
 } finally {
-    SetValue $original
+    if ((Get-WelaBaselineValue $outgoingTarget[0]) -cne $original) { Set-WelaBaselineValue $outgoingTarget[0] $original }
 }
-Assert ((Current) -eq $original) 'The original value is restored.'
-Write-Output "PASS: $count native outgoing NTLM assertions (original value: $(if ($null -eq $original) { 'not set' } else { $original }))."
-exit 0
+Assert ((Get-WelaBaselineValue $outgoingTarget[0]) -ceq $original) 'Original value restored.'
+Write-Output "PASS: $script:count native outgoing NTLM assertions."

@@ -54,9 +54,18 @@ Yamato Security의 권장 설정 적용(설정 변경 전 확인 프롬프트 �
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-Australian Signals Directorate의 권장 설정을 확인 프롬프트 없이 적용:
+WELA는 설정을 변경하기 전에 자동으로 백업합니다. 관리자 권한으로 다음 명령을 실행하면 수동 백업을 만들고 백업 ID 목록을 볼 수 있습니다. 이벤트 기록은 백업에 포함되지 않습니다.
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+같은 컴퓨터에서 설정을 복원하세요. 수동 백업을 복원하면 이후에 변경한 설정을 덮어쓸 수 있으므로 미리 변경 내용을 확인하세요.
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

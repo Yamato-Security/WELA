@@ -13,9 +13,9 @@
 
 | コマンド | 変更対象 |
 | --- | --- |
-| [`configure`](usage.ja.md#configure) | Windowsの推奨ログ設定とログサイズ |
+| [`configure`](usage.ja.md#configure) | Windowsの推奨ログ設定の適用、バックアップ、復元 |
 | [`configure-iis`](usage.ja.md#configure-iis) | IISのリクエストログと関連するWindowsの監査設定 |
 | [`configure-sacl`](usage.ja.md#configure-sacl) | オブジェクトアクセスの監査ポリシーと、対象ファイル・レジストリキーの監査エントリ |
 | [`update-rules`](usage.ja.md#update-rules) | WELAのローカルルール設定ファイル |
 
-`configure-iis`と`configure-sacl`では、バックアップを個別に管理します。設定を変更した端末で、各コマンドに`-Action ListBackups`を付けてIDを確認し、`-Action Restore -Backup <ID>`で復元します。各コマンドのオプションは`-Help`で確認できます。
+`configure`、`configure-iis`、`configure-sacl`はそれぞれ個別にバックアップを管理します。ベースライン設定を手動で保存するには、`.\WELA.ps1 configure -Action Backup`を実行します。設定を変更した端末で、各コマンドに`-Action ListBackups`を付けてIDを確認し、`-Action Restore -Backup <ID>`で復元します。各コマンドのオプションは`-Help`で確認できます。

@@ -54,9 +54,18 @@ Yamato Security की अनुशंसित सेटिंग्स ला�
 ./WELA.ps1 configure -Baseline YamatoSecurity
 ```
 
-Australian Signals Directorate की अनुशंसित सेटिंग्स बिना पुष्टिकरण प्रॉम्प्ट के लागू करें:
+WELA बदलाव करने से पहले सेटिंग्स का बैकअप अपने आप बनाता है। मैन्युअल बैकअप बनाने और बैकअप आईडी की सूची देखने के लिए ये कमांड एडमिनिस्ट्रेटर के रूप में चलाएँ। बैकअप में इवेंट शामिल नहीं हैं।
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+उसी कंप्यूटर पर सेटिंग्स बहाल करें। पहले बदलावों की समीक्षा करें क्योंकि मैन्युअल बैकअप बहाल करने से बाद में किए गए बदलाव मिट सकते हैं।
+
+```powershell
+$id = Read-Host 'WELA-CONFIG ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
 ```
 
 ## configure-iis

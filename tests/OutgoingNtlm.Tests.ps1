@@ -1,169 +1,119 @@
-# Safe unit regressions for outgoing NTLM auditing: load the functions without dispatching WELA and
-# mock every registry read and write. RestrictSendingNTLMTraffic: 0 Allow all, 1 Audit all, 2 Deny all.
+# Exercise the real planner, preflight, backup and restore with in-memory I/O.
 $ErrorActionPreference = 'Stop'
-$tokens = $null
-$parseErrors = $null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../WELA.ps1'), [ref]$tokens, [ref]$parseErrors)
-if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-foreach ($functionName in @('Get-WelaOutgoingNtlmState', 'Confirm-WelaOutgoingNtlmAudit', 'Set-WelaOutgoingNtlmAudit')) {
-    $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
-    if (-not $definition) { throw "Missing function $functionName" }
-    . ([scriptblock]::Create($definition.Extent.Text))
+. (Join-Path $PSScriptRoot '../WELA.ps1') help 6>$null
+$script:count = 0
+function Assert($Value,[string]$Message) {
+    if (-not $Value) { throw "FAILED: $Message" }
+    $script:count++
 }
-$script:assertions = 0
-function Assert-Equal($Actual, $Expected, [string]$Message) {
-    if ($Actual -cne $Expected) { throw "$Message. Expected '$Expected', got '$Actual'." }
-    $script:assertions++
-}
-function Assert-True($Value, [string]$Message) { Assert-Equal ([bool]$Value) $true $Message }
-function Printed([string]$Pattern) { @($script:out | Where-Object { $_ -match $Pattern }).Count -gt 0 }
 function Reset-Policy($Value) {
-    $script:value = $Value
-    $script:writes = 0
-    $script:prompts = 0
-    $script:keyExists = $true
-    $script:readFails = $false
-    $script:writeFails = $false
-    $script:ignoreWrite = $false
-    $script:changeDuringPrompt = $false
-    $script:changeOnSecondRead = $false
-    $script:reads = 0
-    $script:response = ''
-    $script:out = New-Object System.Collections.Generic.List[string]
-}
-function Write-Host { param([Parameter(Position = 0)]$Object, $ForegroundColor) $script:out.Add([string]$Object) }
-function Test-Path { param($LiteralPath, $ErrorAction) return $script:keyExists }
-function Get-ItemProperty {
-    param($LiteralPath, $ErrorAction)
-    $script:reads++
-    if ($script:changeOnSecondRead -and $script:reads -eq 2) { $script:value = 2 }
-    if ($script:readFails) { throw 'Access denied' }
-    if ($null -eq $script:value) { return [pscustomobject]@{} }
-    return [pscustomobject]@{ RestrictSendingNTLMTraffic = $script:value }
-}
-function New-Item { param($Path, [switch]$Force, $ErrorAction) $script:keyExists = $true }
-function Set-ItemProperty {
-    param($LiteralPath, $Name, $Value, $Type, $ErrorAction)
-    if ($script:writeFails) { throw 'Access denied' }
-    if ($Name -cne 'RestrictSendingNTLMTraffic' -or $Value -ne 1 -or $Type -cne 'DWord') { throw "Unexpected write: $Name=$Value ($Type)" }
-    $script:writes++
-    if (-not $script:ignoreWrite) { $script:value = [int]$Value }
-}
-function Read-Host {
-    param($Prompt)
-    $script:prompts++
-    $script:lastPrompt = $Prompt
-    if ($script:changeDuringPrompt) { $script:value = 2 }
-    return $script:response
-}
-function Assert-Failure([scriptblock]$Call, $Pattern) {
-    try { & $Call } catch {
-        Assert-True ($_.Exception.Message -match $Pattern) "Unexpected error: $_"
-        return
+    $script:state = @{
+        Current=$Value; Reads=0; Writes=0; Prompt=''; Answer=''; ChangeOnRead=0
+        ChangeInPrompt=$false; Fault=''; Backups=@{}; Last=$null; Incoming='DWord:2'
+        Messages=[Collections.Generic.List[string]]::new()
     }
-    throw "Expected a terminating error matching '$Pattern'."
+}
+# Assert the complete host messages before Windows PowerShell formats
+# the long remediation command for the current console width.
+function Write-Host {
+    param([Parameter(Position=0)]$Object,$ForegroundColor)
+    $state.Messages.Add([string]$Object)
+}
+function Test-Path { return $false }
+function Get-WelaDomainNtlmState { @{ Applicable=$false; Description='Not a domain controller' } }
+function Read-WelaBaselineRegistry($Target) {
+    if ($Target.Name -eq 'AuditReceivingNTLMTraffic') { return $state.Incoming }
+    if ($Target.Name -ne 'RestrictSendingNTLMTraffic') { return $Target.Desired }
+    $state.Reads++
+    if ($state.Reads -eq $state.ChangeOnRead) { $state.Current='DWord:2' }
+    if ($state.Fault -eq 'Read') { throw 'Unreadable policy.' }
+    return $state.Current
+}
+function Write-WelaBaselineRegistryValue($Target,$Value) {
+    if ($Target.Name -eq 'AuditReceivingNTLMTraffic') { $state.Incoming=$Value; return }
+    if ($Target.Name -ne 'RestrictSendingNTLMTraffic') { throw "Unexpected write to $($Target.Name)" }
+    $snapshot = $state.Backups["$($state.Last).before"]
+    $entry = @($snapshot.Items | Where-Object Key -eq $Target.Key)
+    if ($entry.Count -ne 1 -or $entry[0].Before -cne $state.Current -or $entry[0].After -cne $Value) {
+        throw 'Missing or incorrect pre-write backup.'
+    }
+    $state.Writes++
+    if ($state.Fault -eq 'Write') { throw 'Access denied.' }
+    if ($state.Fault -ne 'Ignore') { $state.Current = $Value }
+}
+function Write-WelaProtectedBackupFile($Id,$Stage,$Data,[switch]$Baseline) {
+    if (-not $Baseline) { throw 'Incorrect backup namespace.' }
+    $state.Backups["$Id.$Stage"] = $Data
+    $state.Last = $Id
+}
+function Read-WelaProtectedBackupFile($Id,$Stage,[switch]$Baseline) { $state.Backups["$Id.$Stage"] }
+function Read-Host($Prompt) {
+    $state.Prompt = $Prompt
+    if ($state.ChangeInPrompt) { $state.Current='DWord:2' }
+    return $state.Answer
+}
+function Expect-Failure([string]$Pattern,[switch]$Interactive) {
+    try { ConfigureAuditSettings -Control Registry -Auto:(-not $Interactive) 6>$null }
+    catch { Assert ($_.Exception.Message -match $Pattern) "Unexpected error: $_"; return }
+    throw "Expected failure matching $Pattern."
 }
 
-# Not configured and Allow all become Audit all, with and without prompts.
-foreach ($initial in @($null, 0)) {
+foreach ($initial in 'Absent','DWord:0') {
     Reset-Policy $initial
-    Set-WelaOutgoingNtlmAudit -Auto
-    Assert-Equal $script:value 1 "Auto sets Audit all from '$initial'"
-    Assert-Equal $script:prompts 0 'Auto does not prompt'
-    Assert-True (Printed '^\[OK\] Outgoing NTLM traffic: Audit all \(1\)') 'The verified change is reported'
+    $state.Incoming='Absent'
+    ConfigureAuditSettings -Control Registry -Auto 6>$null
+    Assert ($state.Writes -eq 1 -and $state.Current -ceq 'DWord:1' -and -not $state.Prompt) "Audit from $initial with no prompt."
+    Assert ($state.Incoming -ceq 'DWord:2') 'The incoming policy still audits all accounts.'
+    $automaticId = $state.Last
+    ConfigureAuditSettings -Control Registry -Auto 6>$null
+    Assert ($state.Last -eq $automaticId -and $state.Writes -eq 1) 'No second write or backup.'
+    ConfigureAuditSettings -Action Restore -Backup $automaticId -Auto 6>$null
+    Assert ($state.Current -ceq $initial -and $state.Incoming -ceq 'Absent') 'Restore exact initial state.'
+    Reset-Policy $initial
+    ConfigureAuditSettings -Control Registry 6>$null
+    Assert ($state.Prompt -match '\(Y/n\)' -and $state.Current -ceq 'DWord:1') 'Enter accepts auditing when no deny is present.'
+    Reset-Policy $initial
+    $state.Answer='n'
+    ConfigureAuditSettings -Control Registry 6>$null
+    Assert (-not $state.Writes -and -not $state.Last) 'A declined change creates no backup.'
 
     Reset-Policy $initial
-    Set-WelaOutgoingNtlmAudit
-    Assert-Equal $script:value 1 "Enter accepts Audit all from '$initial'"
-    Assert-True ($script:lastPrompt -match '\(Y/n\)$') 'Ordinary changes default to Yes'
-
-    Reset-Policy $initial
-    $script:response = 'n'
-    Set-WelaOutgoingNtlmAudit
-    Assert-Equal $script:writes 0 "Declining leaves '$initial' unchanged"
+    $state.ChangeInPrompt=$true
+    Expect-Failure 'Unexpected Before' -Interactive
+    Assert (-not $state.Writes -and -not $state.Last -and $state.Current -ceq 'DWord:2') 'A new deny during confirmation is preserved.'
+    foreach ($read in 2,3) {
+        Reset-Policy $initial
+        $state.ChangeOnRead=$read
+        Expect-Failure 'Unexpected Before'
+        Assert (-not $state.Writes -and $state.Current -ceq 'DWord:2') "Auto respects a deny at read $read."
+    }
 }
-
-# Audit all is left alone.
-Reset-Policy 1
-Set-WelaOutgoingNtlmAudit -Auto
-Assert-Equal $script:writes 0 'Audit all is not rewritten'
-Assert-True (Printed 'already Audit all') 'Audit all is reported as already set'
-
-# Deny all is never replaced by -Auto and needs an explicit yes interactively.
-Reset-Policy 2
-Set-WelaOutgoingNtlmAudit -Auto
-Assert-Equal $script:value 2 'Auto keeps Deny all'
-Assert-Equal $script:prompts 0 'Auto does not prompt for Deny all'
-Assert-True ((Printed '^\[WARN\] .*Deny all \(2\)') -and (Printed 'Set-ItemProperty .*RestrictSendingNTLMTraffic -Value 1')) 'Auto warns and prints the command to switch to Audit all'
-
-foreach ($answer in @('', 'n', 'N', 'yes')) {
-    Reset-Policy 2
-    $script:response = $answer
-    Set-WelaOutgoingNtlmAudit
-    Assert-Equal $script:value 2 "Answer '$answer' keeps Deny all"
-    Assert-True ($script:lastPrompt -match '\(y/N\)$') 'Replacing Deny all defaults to No'
+foreach ($unchanged in 'DWord:1','DWord:2','DWord:3','QWord:0','String:0','String:2','ExpandString:0') {
+    Reset-Policy $unchanged
+    ConfigureAuditSettings -Control Registry -Auto
+    Assert (-not $state.Prompt -and -not $state.Writes -and -not $state.Last -and $state.Current -ceq $unchanged) "Auto preserves $unchanged."
+    if ($unchanged -ceq 'DWord:2') {
+        $message = $state.Messages -join [Environment]::NewLine
+        Assert ($message -match 'Deny all was kept' -and $message -match 'Set-ItemProperty.+RestrictSendingNTLMTraffic -Value 1') "Warn and give the manual correction. Output: $message"
+    }
 }
-foreach ($answer in @('y', 'Y')) {
-    Reset-Policy 2
-    $script:response = $answer
-    Set-WelaOutgoingNtlmAudit
-    Assert-Equal $script:value 1 "Answer '$answer' replaces Deny all with Audit all"
+foreach ($answer in '','n','N','yes','y','Y') {
+    Reset-Policy 'DWord:2'
+    $state.Answer = $answer
+    ConfigureAuditSettings -Control Registry 6>$null
+    Assert ($state.Prompt -match '\(y/N\)') 'Deny replacement defaults to No.'
+    if ($answer -eq 'y') {
+        Assert ($state.Current -ceq 'DWord:1' -and $state.Writes -eq 1) 'Explicit approval audits instead of denying.'
+        ConfigureAuditSettings -Action Restore -Backup $state.Last -Auto 6>$null
+        Assert ($state.Current -ceq 'DWord:2') 'Rollback can reinstate an intentional deny.'
+    } else {
+        Assert ($state.Current -ceq 'DWord:2' -and -not $state.Writes -and -not $state.Last) "Answer '$answer' preserves Deny all."
+    }
 }
-
-# Unrecognized values and non-DWORD data are reported, not overwritten.
-foreach ($odd in @(3, '1', 'Deny')) {
-    Reset-Policy $odd
-    Set-WelaOutgoingNtlmAudit -Auto
-    Assert-Equal $script:writes 0 "Unrecognized value '$odd' is left unchanged"
-    Assert-True (Printed 'unrecognized value') 'The unrecognized value is reported'
+foreach ($case in @{Type='Read'; Error='Configure incomplete'},@{Type='Write';Error='Access denied'},@{Type='Ignore';Error='Unexpected After'}) {
+    Reset-Policy 'DWord:0'
+    $state.Fault = $case.Type
+    Expect-Failure $case.Error
+    Assert ($state.Current -ceq 'DWord:0') "A $($case.Type) failure cannot be reported as success."
 }
-
-# A policy refresh must invalidate an earlier decision, even with -Auto.
-foreach ($initial in @($null,0)) {
-    Reset-Policy $initial
-    $script:changeDuringPrompt = $true
-    Assert-Failure { Set-WelaOutgoingNtlmAudit } 'policy changed'
-    Assert-Equal $script:writes 0 'Enter cannot overwrite a new deny policy'
-    Assert-Equal $script:value 2 'Deny is preserved after a concurrent refresh'
-    Reset-Policy $initial
-    $script:changeOnSecondRead = $true
-    Assert-Failure { Set-WelaOutgoingNtlmAudit -Auto } 'policy changed'
-    Assert-Equal $script:writes 0 'Auto rechecks policy before the write'
-    Assert-Equal $script:value 2 'Auto preserves a new deny policy'
-}
-
-# Errors reach the caller so automation cannot mistake a failed write for success.
-Reset-Policy 0
-$script:readFails = $true
-Assert-Failure { Set-WelaOutgoingNtlmAudit -Auto } 'Outgoing NTLM auditing: Access denied'
-Assert-Equal $script:writes 0 'An unreadable state is not changed'
-
-Reset-Policy 0
-$script:writeFails = $true
-Assert-Failure { Set-WelaOutgoingNtlmAudit -Auto } 'Outgoing NTLM auditing: Access denied'
-
-Reset-Policy 0
-$script:ignoreWrite = $true
-Assert-Failure { Set-WelaOutgoingNtlmAudit -Auto } 'Outgoing NTLM auditing: Read-back did not confirm'
-
-# A missing MSV1_0 key is created before writing.
-Reset-Policy $null
-$script:keyExists = $false
-Set-WelaOutgoingNtlmAudit -Auto
-Assert-Equal $script:value 1 'A missing key is created and set'
-
-# -WhatIf changes nothing and asks nothing.
-Reset-Policy 2
-$script:response = 'y'
-Set-WelaOutgoingNtlmAudit -WhatIf
-Assert-Equal $script:value 2 '-WhatIf keeps Deny all'
-Assert-Equal $script:prompts 0 '-WhatIf does not prompt'
-
-# configure no longer writes RestrictSendingNTLMTraffic through the generic registry list.
-$configure = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'ConfigureAuditSettings' }, $true).Extent.Text
-Assert-True ($configure -notmatch 'RestrictSendingNTLMTraffic') 'configure does not hard-code RestrictSendingNTLMTraffic'
-Assert-True ($configure -match 'Set-WelaOutgoingNtlmAudit -Auto:\$Auto') 'configure calls Set-WelaOutgoingNtlmAudit'
-Assert-True ($configure -match 'Name = "AuditReceivingNTLMTraffic"; Value = 2') 'Incoming NTLM auditing is unchanged'
-
-Write-Output "PASS: $script:assertions outgoing NTLM assertions (mocked registry)."
-exit 0
+Write-Output "PASS: $script:count outgoing NTLM assertions (mocked registry)."

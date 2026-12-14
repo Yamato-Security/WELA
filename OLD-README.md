@@ -156,16 +156,71 @@ Check the Windows event log file size with Yamato Security's recommendations and
 ## configure
 The `configure` command sets the recommended Windows event log audit policy and file size.
 
-#### `configure` command examples
-Apply Yamato Security's recommended settings (with confirmation prompt before changing settings):
-```
-./WELA.ps1 configure -Baseline YamatoSecurity
+Outgoing NTLM traffic (`RestrictSendingNTLMTraffic`) is set to `1` (**Audit all**). Windows then
+logs NTLM authentication to remote servers in `Microsoft-Windows-NTLM/Operational` without
+blocking it. WELA 3.0.0 and earlier set this value to `2` (**Deny all**) by mistake, which blocks
+NTLM authentication to remote servers. Because Deny all can also be an intentional policy,
+`configure` doesn't replace an existing `2` on its own: `-Auto` keeps it and prints the command to
+change it, and an interactive run asks first, defaulting to No. To return a host that an earlier
+WELA version configured to auditing, run:
+
+```powershell
+Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' -Name RestrictSendingNTLMTraffic -Value 1 -Type DWord
 ```
 
-Apply Australian Signals Directorate's recommended settings without confirmation prompt:
+Incoming NTLM auditing (`AuditReceivingNTLMTraffic`) is set to `2` (**Enable auditing for all accounts**).
+
+WELA checks the outgoing NTLM setting again before writing. If it has changed, review
+Group Policy and run the command again. An outgoing NTLM read, write or verification
+failure returns exit code `1`. The `configure` command rejects `-WhatIf` before any changes.
+
+### Back up the current settings
+
+Open an elevated 64-bit PowerShell session. The first two commands save a manual snapshot and list local backup IDs. They leave the Windows settings unchanged.
+
+```powershell
+.\WELA.ps1 configure -Action Backup
+.\WELA.ps1 configure -Action ListBackups
 ```
-./WELA.ps1 configure -Baseline ASD -auto
+
+Only `YamatoSecurity` is supported by `configure`. To review and apply the recommendations, run the following command separately.
+
+```powershell
+.\WELA.ps1 configure -Baseline YamatoSecurity
 ```
+
+WELA asks about each proposed change. After you choose, it saves and verifies one backup **before the first write**. This also happens with `-Auto`, which skips confirmation. WELA checks the resulting state and reports an error if a setting fails to apply. An unchanged or cancelled run creates no automatic backup.
+
+**Check the impact first.** Changing the local CA audit filter restarts Certificate Services if it is running. Check this before using `-Auto`.
+
+### Restore the baseline settings
+
+Use the exact `WELA-CONFIG-…` ID printed by `configure` on the original computer. Review the planned changes. Pressing Enter cancels the restore. WELA creates another verified backup before applying a restore so you can undo it.
+
+```powershell
+$id = Read-Host 'Enter the WELA-CONFIG backup ID'
+.\WELA.ps1 configure -Action Restore -Backup $id
+```
+
+For a partial restore, select groups with `-Control`. The same groups are available for configuration and manual backups.
+
+```powershell
+.\WELA.ps1 configure -Action Restore -Backup $id -Control EventLogs,AuditPolicy
+```
+
+| Group | Settings |
+| --- | --- |
+| `EventLogs` | Maximum channel sizes and the enabled state of channels that WELA can enable |
+| `Registry` | PowerShell logging, command-line auditing, NTLM policies and applicable LDAP diagnostics |
+| `AuditPolicy` | Both success and failure bits for the 34 baseline audit subcategories |
+| `ADCS` | The active local certification authority's `AuditFilter`, where applicable |
+
+- **Automatic backups** cover the changes WELA attempted. Conflicting later changes block the selected restore before any writes. Check for policy changes or restore unaffected groups separately. Interrupted runs require interactive review.
+- **Manual snapshots** capture settings WELA can read and restore, including settings already at the recommended values. Restoring one can overwrite subsequent edits. Review the preview before confirming.
+- WELA leaves unsupported registry types untouched. It lists skipped settings during the run and shows the count in `-Action ListBackups`. If a setting cannot be read, WELA finishes the remaining work and returns exit code `1`. Restore checks the entire selection before writing.
+- WELA saves log size limits in bytes. When restoring an automatic backup, it checks the current setting against the value written by that run, even if the recommended value has since changed.
+- WELA restores original registry value types and removes only values originally absent. It keeps registry keys and unrelated values. Export important events separately before reducing a log's size. This backup does not contain event records.
+- Keep the original `.before` file and any matching `.after` receipt in `%ProgramData%\WELA-Configure`. WELA uses machine-scoped DPAPI and limits directory access to Administrators and SYSTEM. `configure-iis` and `configure-sacl` have separate backups. Review controls shared between commands before rolling back a policy.
 
 ## update-rules
 #### `update-rules` command examples
