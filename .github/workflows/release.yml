@@ -22,7 +22,7 @@ jobs:
       matrix:
         info:
           - { os: "windows-latest" }
-          - { os: "macos-latest" }
+          - { os: "ubuntu-24.04" }
 
     steps:
       - name: Checkout Repository
@@ -73,21 +73,30 @@ jobs:
           path: release-single/WELA.ps1
 
       - name: Setup node
-        if: matrix.info.os == 'macos-latest'
+        if: matrix.info.os == 'ubuntu-24.04'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20
+          node-version: 22
 
-      - name: Create PDF
-        if: matrix.info.os == 'macos-latest'
+      - name: Create and check English and Japanese PDFs
+        if: matrix.info.os == 'ubuntu-24.04'
+        env:
+          PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
+          RELEASE_VER: ${{ inputs.release_ver }}
         run: |
-          npm i -g md-to-pdf
-          md-to-pdf ./OLD-README.md ./OLD-README-Japanese.md --md-file-encoding utf-8
-          mv ./OLD-README.pdf ./README-${{ github.event.inputs.release_ver }}-English.pdf
-          mv ./OLD-README-Japanese.pdf ./README-${{ github.event.inputs.release_ver }}-Japanese.pdf
+          # Chromium can render kana while silently omitting kanji without a Japanese font.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-ipafont-gothic poppler-utils
+          npm install -g --ignore-scripts md-to-pdf@5.2.5
+          md-to-pdf ./OLD-README.md ./OLD-README-Japanese.md --md-file-encoding utf-8 \
+            --css 'body { font-family: Arial, IPAPGothic, sans-serif; }'
+          pdftotext ./OLD-README-Japanese.pdf "$RUNNER_TEMP/wela-ja.txt"
+          grep -Fq '監査' "$RUNNER_TEMP/wela-ja.txt" || { echo '::error::Japanese PDF is missing kanji'; exit 1; }
+          mv ./OLD-README.pdf "./README-$RELEASE_VER-English.pdf"
+          mv ./OLD-README-Japanese.pdf "./README-$RELEASE_VER-Japanese.pdf"
 
       - name: Upload Document Artifacts
-        if: matrix.info.os == 'macos-latest'
+        if: matrix.info.os == 'ubuntu-24.04'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wela-documents
