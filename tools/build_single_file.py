@@ -18,6 +18,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MARKER = "$WelaEmbeddedConfig = @{}"
+# PowerShell also treats U+2018 through U+201B as single quotes.
+HERE_STRING_ENDS = ("'@", "\u2018@", "\u2019@", "\u201a@", "\u201b@")
 # The config files that WELA.ps1 reads at run time. update-rules also downloads
 # eid_subcategory_mapping.csv, but WELA.ps1 doesn't read it.
 FILES = [
@@ -43,9 +45,10 @@ def embedded_text(path):
         data = json.loads(text, object_pairs_hook=unique_keys)
         text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     text = text.rstrip("\n")
-    # A here-string ends at the first line that starts with '@.
-    if any(line.startswith("'@") for line in text.split("\n")):
-        raise ValueError(f"{path.name} has a line that starts with '@")
+    # Check physical lines, including newlines inside a quoted CSV field.
+    for number, line in enumerate(text.split("\n"), 1):
+        if line.startswith(HERE_STRING_ENDS):
+            raise ValueError(f"{path.name}:{number}: PowerShell here-string terminator in data")
     return text
 
 

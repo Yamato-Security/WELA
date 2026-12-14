@@ -13,6 +13,7 @@
 **Bug Fixes:**
 
 - `configure` set outgoing NTLM traffic (`RestrictSendingNTLMTraffic`) to `2` (Deny all), which blocks NTLM authentication to remote servers. It now sets `1` (Audit all). Because Deny all can be an intentional policy, an existing `2` is replaced only when an operator confirms it interactively. `-Auto` keeps it and prints the command to switch to auditing. (#521) (@YamatoSecurity)
+- Fixed incorrect success reports when `audit-settings` could not read the rules or `update-rules` failed to download or save a file. Updates now work in folders with square brackets in their names. (#522) (@YamatoSecurity)
 
 ## 3.0.0 [2026/12/13] - IIS Armageddon Release
 

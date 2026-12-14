@@ -3,6 +3,8 @@
 `audit-settings`コマンドは、Windowsイベントログ監査ポリシー設定を評価し、[Yamato Security](https://github.com/Yamato-Security/EnableWindowsLogSettings)、[Microsoft(Sever/Client)](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/audit-policy-recommendations)、[Australian Signals Directorate (ASD)](https://www.cyber.gov.au/resources-business-and-government/maintaining-devices-and-systems/system-hardening-and-administration/system-monitoring/windows-event-logging-and-forwarding)の推奨設定と比較します。
 `RuleCount`はカテゴリに関連付けられたルール数、`UsableRuleCount`はそのサブカテゴリで現在利用可能なルール数です。イベント4663はファイルシステムの監査でも記録されますが、レジストリへのアクセスを検知するルールはレジストリにのみ加算します。カテゴリの合計では同じルールIDを一度だけ数えます。セキュリティログのオブジェクトアクセスに関するルールは、`UsableRules.csv`と`UnusableRules.csv`の`SourceStatus`、`SaclStatus`、`SaclReason`で確認できます。対応範囲に制約があっても、実在する対象を1件以上確認し、未確認の対象が0件なら利用可能として集計します。別の検知条件が有効な場合も集計に含めます。`PolicyOnly`のルールには従来の監査サブカテゴリの判定を使います。非推奨・未対応のルールは除外します。`-Debug`では保存したポリシーを使い、実機のSACLは確認不能とします。理想状態のNavigatorレイヤーはポリシーに基づく試算です。
 
+CSVを使う前に終了コードを確認してください。`security_rules.json`を読み込めなかった場合、`audit-settings`は終了コード`1`を返します。以前の実行で作成したCSVが残っていることがあります。
+
 #### `audit-settings` command examples
 YamatoSecurityの推奨設定でチェックし、CSV形式で保存する:
 ```
@@ -336,4 +338,6 @@ WELAのSigmaルール設定ファイルを更新する:
 ```
 ./WELA.ps1 update-rules
 ```
+
+4つのファイルすべてをダウンロードしてから設定ファイルを置き換えます。ダウンロードに失敗すると、既存の設定ファイルを変更せずに終了コード`1`を返します。
 単一ファイルの`WELA.ps1`では、`update-rules`はスクリプトと同じ場所の`config`フォルダーにファイルを保存します。WELAは組み込みの設定の代わりに、そのファイルを使います。

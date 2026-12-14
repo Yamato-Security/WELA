@@ -123,6 +123,8 @@ WELAはこうした課題を洗い出し、Windowsイベントログ設定改善
 `audit-settings`コマンドは、Windowsイベントログ監査ポリシー設定を評価し、[Yamato Security](https://github.com/Yamato-Security/EnableWindowsLogSettings)、[Microsoft(Sever/Client)](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/audit-policy-recommendations)、[Australian Signals Directorate (ASD)](https://www.cyber.gov.au/resources-business-and-government/maintaining-devices-and-systems/system-hardening-and-administration/system-monitoring/windows-event-logging-and-forwarding)の推奨設定と比較します。
 RuleCountは、そのカテゴリ内のイベントを検出できる[Sigmaルール](https://github.com/SigmaHQ/sigma)の数を示します。
 
+CSVを使う前に終了コードを確認してください。`security_rules.json`を読み込めなかった場合、`audit-settings`は終了コード`1`を返します。以前の実行で作成したCSVが残っていることがあります。
+
 #### `audit-settings` command examples
 YamatoSecurityの推奨設定でチェックし、CSV形式で保存する:
 ```
@@ -220,6 +222,8 @@ WELAのSigmaルール設定ファイルを更新する:
 ```
 ./WELA.ps1 update-rules
 ```
+
+4つのファイルすべてをダウンロードしてから設定ファイルを置き換えます。ダウンロードに失敗すると、既存の設定ファイルを変更せずに終了コード`1`を返します。
 
 # Windowsイベントログの監査設定に関するその他の参考資料
 

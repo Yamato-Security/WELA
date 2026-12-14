@@ -72,6 +72,7 @@ param([string]$Dir)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $Dir 'WELA.ps1') help 6>$null | Out-Null
 "Title=$((Get-WelaConfigText $SecurityRulesPath | ConvertFrom-Json)[0].title)"
+$null = Get-WelaConfigText $SecurityRulesPath
 "Baselines=$(@((GetBaselineConfig).baselines.PSObject.Properties).Count)"
 '@
     $output = @(& $shell -NoProfile -ExecutionPolicy Bypass -File $probe -Dir $single 6>&1 2>&1 | ForEach-Object { "$_" })
@@ -96,6 +97,86 @@ $ErrorActionPreference = 'Stop'
         }
         Assert (@(Import-Csv -LiteralPath (Join-Path $single 'UsableRules.csv')).Count -gt 0) 'The single file finds usable rules.'
     }
+
+    # Exercise the real command dispatch in a child, including its process exit status.
+    function Invoke-TestCommand([string[]]$Arguments, [int]$ExpectedExit) {
+        $ErrorActionPreference = 'Continue'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $text = & $shell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File @Arguments 2>&1 | Out-String
+        Assert ($LASTEXITCODE -eq $ExpectedExit) "Expected exit $ExpectedExit for $Arguments, got $LASTEXITCODE. $text"
+        return $text
+    }
+
+    # An unreadable override must fail the audit, even with a valid embedded copy.
+    foreach ($dir in $single, $zip) {
+        $rules = Join-Path $dir 'config/security_rules.json'
+        if ($dir -eq $single) {
+            [void][IO.Directory]::CreateDirectory($override)
+            [IO.File]::Copy((Join-Path $zip 'config/security_rules.json'), $rules)
+        }
+        [IO.File]::WriteAllText((Join-Path $dir 'auditpol.txt'), 'PC,Policy,System,{0CCE9215-69AE-11D9-BED3-505054503030},Success,,1')
+        $report = Join-Path $dir 'UsableRules.csv'
+        [IO.File]::WriteAllText($report, 'previous run')
+        $lock = [IO.File]::Open($rules, 'Open', 'Read', 'None')
+        try {
+            $text = Invoke-TestCommand @((Join-Path $dir 'WELA.ps1'), 'audit-settings', '-Baseline', 'YamatoSecurity', '-Debug') 1
+            Assert ($text -match 'security_rules\.json' -and $text -notmatch 'Audit check result saved') 'The error identifies the unreadable rules file.'
+            Assert ([IO.File]::ReadAllText($report) -eq 'previous run') 'A failed audit leaves the previous report untouched.'
+        } finally { $lock.Dispose() }
+    }
+
+    # Brackets are literal directory characters. Stub downloads locally, including
+    # an interrupted final request after the other three files have downloaded.
+    $install = Join-Path $work 'WELA [522]'
+    [void][IO.Directory]::CreateDirectory($install)
+    $scriptPath = Join-Path $install 'WELA.ps1'
+    [IO.File]::Copy((Join-Path $single 'WELA.ps1'), $scriptPath)
+    $update = Join-Path $work 'update.ps1'
+    Set-Content -LiteralPath $update -Encoding UTF8 -Value @'
+param([string]$Wela, [string]$Mode, [string]$Fixtures)
+function Invoke-WebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing)
+    $name = $Uri.Split('/')[-1]
+    if ($name -eq 'audit_sacl_rules.csv' -and $Mode -eq 'interrupt') {
+        [IO.File]::WriteAllText($OutFile, 'incomplete')
+        throw 'simulated interrupted download'
+    }
+    if ($name -eq 'security_rules.json' -and $Mode -eq 'empty') {
+        [IO.File]::WriteAllText($OutFile, '')
+        return
+    }
+    [IO.File]::Copy((Join-Path $Fixtures $name), $OutFile)
+}
+& $Wela update-rules
+exit $LASTEXITCODE
+'@
+    $config = Join-Path $install 'config'
+    $fixtures = Join-Path $repo 'config'
+    $names = 'security_rules.json', 'audit_sacl_targets.json', 'audit_sacl_rules.csv', 'eid_subcategory_mapping.csv'
+    $null = Invoke-TestCommand @($update, $scriptPath, 'ok', $fixtures) 0
+    foreach ($name in $names) {
+        $saved = Get-FileHash -LiteralPath (Join-Path $config $name)
+        Assert ($saved.Hash -eq (Get-FileHash -LiteralPath (Join-Path $fixtures $name)).Hash) "Installed $name under a bracketed path."
+    }
+    $existing = Join-Path $config 'security_rules.json'
+    [IO.File]::WriteAllText($existing, '[{"title":"old"}]')
+    foreach ($mode in 'interrupt', 'empty') {
+        $text = Invoke-TestCommand @($update, $scriptPath, $mode, $fixtures) 1
+        $failedName = if ($mode -eq 'empty') { 'security_rules.json' } else { 'audit_sacl_rules.csv' }
+        Assert ($text.Contains($failedName) -and $text -notmatch 'Saved to ') "A failed download ($mode) reports the file and publishes nothing."
+        Assert ([IO.File]::ReadAllText($existing) -eq '[{"title":"old"}]') 'A failed download preserves the previous configuration.'
+        Assert (@(Get-ChildItem -LiteralPath $config -Force).Count -eq $names.Count) 'No staging files remain.'
+    }
+    $null = Invoke-TestCommand @($update, $scriptPath, 'ok', $fixtures) 0
+    Assert ((Get-FileHash -LiteralPath $existing).Hash -eq (Get-FileHash -LiteralPath (Join-Path $fixtures 'security_rules.json')).Hash) 'A retry updates an existing file.'
+    # A directory cannot be replaced by a config file. Do not claim success.
+    $blocked = Join-Path $config 'audit_sacl_targets.json'
+    [IO.File]::Delete($blocked)
+    [void][IO.Directory]::CreateDirectory($blocked)
+    $text = Invoke-TestCommand @($update, $scriptPath, 'ok', $fixtures) 1
+    Assert ($text.Contains('audit_sacl_targets.json') -and $text -notmatch 'Saved to ') 'A blocked destination fails the update.'
+    Assert (@(Get-ChildItem -LiteralPath $config -Force).Count -eq $names.Count) 'Destination errors leave no staging files.'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
