@@ -18,6 +18,18 @@ $appcmd = Join-Path $env:SystemRoot 'System32\inetsrv\appcmd.exe'; $apphost = Jo
 $backupRoot = Join-Path $env:SystemRoot 'System32\inetsrv\backup'
 function Assert($Value, $Message) { if (-not $Value) { throw $Message }; $script:count++ }
 function Save($Name, $Value) { ConvertTo-Json -InputObject $Value -Depth 10 | Set-Content -LiteralPath (Join-Path $root $Name) -Encoding UTF8 }
+function Restore-FixtureConfig([byte[]]$Bytes) {
+    # IIS sometimes still holds applicationHost.config immediately after AppCmd exits.
+    # Retry only Windows sharing/lock violations, for at most five seconds.
+    for ($attempt = 0; ; $attempt++) {
+        try { [IO.File]::WriteAllBytes($apphost, $Bytes); return }
+        catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($attempt -ge 50 -or $cause -isnot [IO.IOException] -or ($cause.HResult -band 0xffff) -notin @(32, 33)) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
 function Native([string]$File, [string[]]$Arguments, [int[]]$Codes = @(0)) {
     $prior = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = $null
     $out = @(& $File @Arguments 2>&1); $code = $global:LASTEXITCODE; $ErrorActionPreference = $prior
@@ -239,7 +251,7 @@ try {
     $beforeHandler = [IO.File]::ReadAllBytes($apphost)
     $null = Native $appcmd @('set', 'config', '-section:system.webServer/handlers', "/+[name='WelaFixtureHandler',path='wela-fixture.txt',verb='GET',modules='StaticFileModule',resourceType='File']", '/commit:apphost')
     $null = Native $appcmd @('set', 'config', '-section:system.webServer/handlers', "/-[name='WelaFixtureHandler']", '/commit:apphost')
-    [IO.File]::WriteAllBytes($apphost, $beforeHandler)
+    Restore-FixtureConfig $beforeHandler
     $key = if ($autogen.Count) { '\REGISTRY\' + $autogen[0].NativeName }
     $profileValues = "\REGISTRY\USER\$profileSid\Software\Microsoft\ASP.NET\4.0.30319.0"
     # The Security log can lag behind the access; poll instead of sleeping once.
@@ -380,7 +392,7 @@ try {
         Assert (($names -join ',') -ceq 'X-Wela-Test,X-Forwarded-For') "$path keeps its custom field and gains X-Forwarded-For exactly once."
     }
 } catch { $failure = $_ } finally {
-    try { [IO.File]::WriteAllBytes($apphost, $originalHost) } catch { $cleanupErrors += "applicationHost.config: $_" }
+    try { Restore-FixtureConfig $originalHost } catch { $cleanupErrors += "applicationHost.config: $_" }
     foreach ($name in @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })) {
         try {
             $null = Native $appcmd @('delete', 'backup', $name)
