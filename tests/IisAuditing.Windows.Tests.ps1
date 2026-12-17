@@ -124,7 +124,7 @@ StartProfilePool
 function SiteDefaultFlags { ConvertTo-WelaIisFlagList ([xml](Native $appcmd @('list', 'config', '-section:system.applicationHost/sites', '/config:*', '/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('logExtFileFlags') }
 function SiteDefaultLog { ([xml](Native $appcmd @('list', 'config', '-section:system.applicationHost/sites', '/config:*', '/xml'))).SelectSingleNode('//siteDefaults/logFile') }
 function LogText([string]$Name) { ConvertTo-WelaIisEventLogText (Read-WelaIisEventLog $Name) }
-function SetLog([string]$Name, [string]$Text) { Set-WelaIisEventLogText $Name $Text }
+function SetLog([string]$Name, [string]$Text) { Set-WelaIisEventLogText $Name $Text (LogText $Name) }
 $logNames = @($WelaIisEventLogs | ForEach-Object Name)
 $store = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'WELA-IisAuditing'
 function StoreFiles { @(if (Test-Path -LiteralPath $store) { Get-ChildItem -LiteralPath $store -File | ForEach-Object Name }) }
@@ -212,6 +212,7 @@ try {
     Assert ($list.ExitCode -eq 0 -and $list.Output -match $id -and $configure.Output -match "Restore -Backup $id") 'The protected rollback record has the same ID as the IIS backup.'
     $saved = Read-WelaIisBackupFile $id before
     $receipt = Read-WelaIisBackupFile $id after
+    Assert (($receipt.IisControls -join ',') -ceq 'W3cLogging,DfirLogging') 'The protected receipt identifies both controls that changed IIS.'
     $duplicateRejected = $false
     try { Write-WelaIisBackupFile $id before ([pscustomobject]@{ Id = 'duplicate' }) } catch { $duplicateRejected = $true }
     Assert ($duplicateRejected -and (Read-WelaIisBackupFile $id before).Id -ceq $id -and -not (Test-Path -LiteralPath (Join-Path $store "$id.before.pending"))) 'An existing original is never overwritten by another backup.'
@@ -350,6 +351,11 @@ try {
     Assert ($centralScope.Count -eq 1 -and ($centralScope[0].Missing -join ',') -ceq 'SiteName') 'Central W3C needs a site identity even with all per-site fields.'
     $centralRun = Public 'central-configure' @('-Action', 'Configure', '-Control', 'W3cLogging', '-Auto')
     Assert ($centralRun.ExitCode -eq 0) "Central configuration succeeds: $($centralRun.Output)"
+    $centralBackups = @(WelaBackups | Where-Object { $originalBackups -notcontains $_ -and $_ -ne $id })
+    Assert ($centralBackups.Count -eq 1) 'The central W3C-only change has its own AppCmd backup.'
+    $currentHash = (Get-FileHash -LiteralPath $apphost).Hash
+    $wrongGroup = Public 'restore-unrelated' @('-Action', 'Restore', '-Control', 'DfirLogging', '-Backup', $centralBackups[0], '-Auto')
+    Assert ($wrongGroup.ExitCode -eq 1 -and $wrongGroup.Output -match 'no attempted changes' -and (Get-FileHash -LiteralPath $apphost).Hash -ceq $currentHash) "DfirLogging must leave a W3C-only backup alone: $($wrongGroup.Output)"
     $central = Read-WelaIisCentralLog
     Assert ($central.Mode -eq 'CentralW3C' -and (ConvertTo-WelaIisFlagList $central.LogFile.logExtFileFlags) -contains 'SiteName') 'IIS records the site in central W3C mode.'
     # Central W3C logs take the recommended fields, but IIS has no custom fields or ETW target for them.
@@ -358,6 +364,21 @@ try {
     Assert ($centralDfir.ExitCode -eq 0 -and $centralDfir.Output -match '\[UNSUPPORTED\] X-Forwarded-For and the ETW copy' -and $centralDfir.Output -notmatch '\[ERROR\]') "Central DfirLogging succeeds and reports what central logs cannot store: $($centralDfir.Output)"
     foreach ($field in $WelaIisDfirW3cFields) { Assert ((ConvertTo-WelaIisFlagList $central.LogFile.logExtFileFlags) -contains $field) "The central W3C log records $field." }
     Save 'central.json' $central
+
+    # Two matching lists are not necessarily inherited. Give the site an explicit
+    # logFile before appending a field, then add the same field to the defaults.
+    $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/log', '/centralLogFileMode:Site', '/commit:apphost')
+    $null = Native $appcmd @('set', 'site', 'Default Web Site', '/logFile.period:Hourly')
+    $field = "customFields.[logFieldName='X-Wela-Test',sourceName='X-Wela-Test',sourceType='RequestHeader']"
+    $null = Native $appcmd @('set', 'site', 'Default Web Site', "/+logFile.$field")
+    $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/sites', "/+siteDefaults.logFile.$field", '/commit:apphost')
+    $matching = Public 'matching-field-lists' @('-Control', 'DfirLogging', '-Auto')
+    Assert ($matching.ExitCode -eq 0 -and $matching.Output -match 'Recheck \d+ site') "Matching lists are fixed in one pass: $($matching.Output)"
+    $xml = [xml]([IO.File]::ReadAllText($apphost))
+    foreach ($path in @('//siteDefaults', "//site[@name='Default Web Site']")) {
+        $names = @($xml.SelectNodes("$path/logFile/customFields/add") | ForEach-Object { $_.GetAttribute('logFieldName') })
+        Assert (($names -join ',') -ceq 'X-Wela-Test,X-Forwarded-For') "$path keeps its custom field and gains X-Forwarded-For exactly once."
+    }
 } catch { $failure = $_ } finally {
     try { [IO.File]::WriteAllBytes($apphost, $originalHost) } catch { $cleanupErrors += "applicationHost.config: $_" }
     foreach ($name in @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })) {

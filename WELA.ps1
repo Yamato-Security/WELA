@@ -3311,13 +3311,17 @@ function Get-WelaIisXffState {
     # Present: a custom field already logs the X-Forwarded-For request header, under any name.
     # Conflict: the name X-Forwarded-For (a unique key) is taken by another source.
     param($CustomFields)
-    $fields = @($CustomFields | Where-Object { $_ })
-    foreach ($field in $fields) {
+    $present = $false
+    foreach ($field in $CustomFields) {
         if (($field.sourceType -eq 'RequestHeader' -and $field.sourceName -ieq 'X-Forwarded-For') -or
-            ($field.sourceType -eq 'ServerVariable' -and $field.sourceName -ieq 'HTTP_X_FORWARDED_FOR')) { return 'Present' }
+            ($field.sourceType -eq 'ServerVariable' -and $field.sourceName -ieq 'HTTP_X_FORWARDED_FOR')) {
+            $present = $true
+        } elseif ($field.logFieldName -ieq 'X-Forwarded-For') {
+            # An alias for the real header must not hide a misleading column.
+            return "Conflict: the custom field X-Forwarded-For already logs $($field.sourceType) '$($field.sourceName)'. WELA does not replace it."
+        }
     }
-    $taken = @($fields | Where-Object { $_.logFieldName -ieq 'X-Forwarded-For' })
-    if ($taken.Count) { return "Conflict: the custom field X-Forwarded-For already logs $($taken[0].sourceType) '$($taken[0].sourceName)'. WELA does not replace it." }
+    if ($present) { return 'Present' }
     return 'Missing'
 }
 
@@ -3345,7 +3349,8 @@ function Get-WelaIisDfirSiteLocal {
     # and Microsoft.Web.Administration alike) writes an add for a site without a logFile
     # element into another site. Adding to a site's existing list works.
     param($LogFile, [string[]]$Explicit, $Defaults, [string[]]$Missing)
-    $own = (ConvertTo-WelaIisCustomFieldText $LogFile.CustomFields) -cne (ConvertTo-WelaIisCustomFieldText $Defaults.CustomFields)
+    $own = $LogFile.CustomFields.Count -gt 0 -and
+        (ConvertTo-WelaIisCustomFieldText $LogFile.CustomFields) -cne (ConvertTo-WelaIisCustomFieldText $Defaults.CustomFields)
     @($Missing | Where-Object {
         if ($_ -eq 'X-Forwarded-For (custom field)') { $own }
         elseif ($_ -eq 'logTargetW3C includes ETW') { $Explicit -contains 'logTargetW3C' }
@@ -3432,7 +3437,14 @@ function Get-WelaIisDfirPlan {
                 $missing = @(Get-WelaIisDfirMissing $site.LogFile)
                 $local = @(Get-WelaIisDfirSiteLocal $site.LogFile $site.Explicit $defaults $missing)
                 $status = if (-not $missing.Count) { 'AlreadyCompliant' } elseif (-not $local.Count) { 'FollowsSiteDefaults' } else { 'ChangeRequired' }
-                $scopes += & $logFileScope "Site '$($site.Name)'" $status $missing $(if ($local.Count) { "Own values for: $($local -join ', ')" } else { 'Follows the site defaults.' }) $site.Name $local
+                $siteScope = & $logFileScope "Site '$($site.Name)'" $status $missing $(if ($local.Count) { "Own values for: $($local -join ', ')" } else { 'Follows the site defaults.' }) $site.Name $local
+                # AppCmd returns the effective list. A non-empty list identical to
+                # the defaults might belong to the site. Recheck after the defaults change.
+                if ($site.LogFile.CustomFields.Count -and $missing -contains 'X-Forwarded-For (custom field)' -and
+                    $local -notcontains 'X-Forwarded-For (custom field)') {
+                    $siteScope | Add-Member -NotePropertyName RecheckXff -NotePropertyValue $true
+                }
+                $scopes += $siteScope
                 if ((ConvertTo-WelaIisCustomFieldText $site.LogFile.CustomFields) -cne (ConvertTo-WelaIisCustomFieldText $defaults.CustomFields)) {
                     $scopes += @(& $conflict "Site '$($site.Name)'" $site.LogFile)
                 }
@@ -3583,7 +3595,10 @@ function Write-WelaIisDfirReport {
     foreach ($scope in @($Dfir.Scopes)) {
         switch ($scope.Status) {
             'AlreadyCompliant' { Write-WelaIisLine 'OK' $scope.Id }
-            'FollowsSiteDefaults' { Write-WelaIisLine 'FOLLOWS' "$($scope.Id): uses the site defaults" }
+            'FollowsSiteDefaults' {
+                if ($scope.RecheckXff) { Write-WelaIisLine 'MISSING' "$($scope.Id): recheck X-Forwarded-For after the site defaults change" }
+                else { Write-WelaIisLine 'FOLLOWS' "$($scope.Id): uses the site defaults" }
+            }
             'ChangeRequired' {
                 $text = "$($scope.Id): $(@($scope.Missing) -join ', ')"
                 if ($scope.Kind -eq 'EventLog') { $text += " ($($scope.Diagnostic))" }
@@ -4301,8 +4316,8 @@ function New-WelaIisBackup {
             $items += [pscustomobject]@{ Group = 'DfirLogging'; Key = "EventLog:$($scope.Definition.Name)"; Before = $current; After = $scope.After }
         }
     }
-    # One AppCmd backup covers both W3C groups. Its record keeps the W3cLogging group name so
-    # earlier backups and restore selections keep working.
+    # One AppCmd backup covers both groups. Keep the original item format and
+    # record which controls changed IIS in the post-change receipt.
     $iisChanges = ($Control -contains 'W3cLogging' -and @($Plan.W3c.Scopes | Where-Object Status -eq 'ChangeRequired').Count) -or
         ($Control -contains 'DfirLogging' -and @($Plan.Dfir.Scopes | Where-Object { $_.Kind -eq 'LogFile' -and $_.Status -eq 'ChangeRequired' }).Count)
     if ($iisChanges) {
@@ -4314,7 +4329,7 @@ function New-WelaIisBackup {
         Write-Host "[OK] IIS configuration backup '$id' (IIS only: appcmd restore backup $id)" -ForegroundColor Green
         Write-Host '[WARN] Restoring the IIS backup stops IIS and reverts server-wide IIS configuration.' -ForegroundColor Yellow
     }
-    $backup = [pscustomobject]@{ Id = $id; Items = $items; Started = @() }
+    $backup = [pscustomobject]@{ Id = $id; Items = $items; Started = @(); IisControls = @() }
     if ($items.Count) {
         Write-WelaIisBackupFile $id before $backup
         Write-Host "[OK] Verified backup: $id" -ForegroundColor Green
@@ -4334,11 +4349,28 @@ function Start-WelaIisChange {
     $Backup.Started += $Key
 }
 
+function Invoke-WelaIisConfigChange {
+    param($Backup, [ValidateSet('W3cLogging','DfirLogging')][string]$Control, [string[]]$Arguments)
+    # A planned write can be skipped, or AppCmd can fail before or after
+    # changing IIS. Check the first effective change for each control.
+    $track = $Backup.IisControls -notcontains $Control
+    if ($track) {
+        $before = Get-WelaIisConfigFingerprint $Backup.Id
+        if ($Backup.Started -notcontains 'IIS') { Start-WelaIisChange $Backup 'IIS' $before }
+    }
+    try { $null = Invoke-WelaIisAppcmd -Arguments $Arguments }
+    finally {
+        if ($track -and (Get-WelaIisConfigFingerprint $Backup.Id) -cne $before) {
+            $Backup.IisControls += $Control
+        }
+    }
+}
+
 function Complete-WelaIisBackup {
     param($Backup)
     if (-not $Backup.Items.Count) { return }
     $hash = if ($Backup.Started -contains 'IIS') { Get-WelaIisConfigFingerprint $Backup.Id }
-    Write-WelaIisBackupFile $Backup.Id after ([pscustomobject]@{ Started = $Backup.Started; IisFingerprint = $hash })
+    Write-WelaIisBackupFile $Backup.Id after ([pscustomobject]@{ Started = $Backup.Started; IisFingerprint = $hash; IisControls = $Backup.IisControls })
 }
 
 function Test-WelaIisRestoreRequired {
@@ -4385,10 +4417,14 @@ function Restore-WelaIisBackup {
             Write-Host '[WARN] The run was interrupted. Only Windows settings matching the original plan can be reverted. Review the AppCmd backup separately.' -ForegroundColor Yellow
             if ($Auto) { throw 'An interrupted run requires interactive review.' }
         }
-        # The AppCmd backup also holds the recommended W3C settings, so DfirLogging selects it too.
+        # Backups predating DfirLogging only ever changed IIS through W3cLogging.
+        # Restoring the event channels alone must never select an unrelated IIS restart.
+        $iisControls = @('W3cLogging')
+        if ($receipt -and $receipt.PSObject.Properties['IisControls']) { $iisControls = @($receipt.IisControls) }
+        $selectIis = @($iisControls | Where-Object { $Control -contains $_ }).Count -gt 0
         $items = @($backup.Items | Where-Object {
-            (-not $Control.Count -or $Control -contains $_.Group -or ($_.Group -eq 'W3cLogging' -and $Control -contains 'DfirLogging')) -and
-            (-not $receipt -or $receipt.Started -ccontains $_.Key)
+            $selected = if ($_.Group -eq 'W3cLogging') { $selectIis } else { $Control -contains $_.Group }
+            (-not $Control.Count -or $selected) -and (-not $receipt -or $receipt.Started -ccontains $_.Key)
         })
         if (-not $items.Count) { throw 'This backup contains no attempted changes for the selected controls.' }
         if (@($items | Where-Object Group -eq 'Sacl').Count) {
@@ -4420,7 +4456,10 @@ function Restore-WelaIisBackup {
             return $true
         }
         Write-Host "Restore from $Id on this computer:"
-        foreach ($item in $pending) { Write-Host "  - $($item.Group) / $($item.Key)" }
+        foreach ($item in $pending) {
+            $group = if ($item.Group -eq 'W3cLogging') { $iisControls -join ' + ' } else { $item.Group }
+            Write-Host "  - $group / $($item.Key)"
+        }
         if (@($pending | Where-Object Group -eq 'W3cLogging').Count) {
             Write-Host '[WARN] AppCmd restore stops IIS and reverts the server-wide IIS configuration. Schedule a maintenance window.' -ForegroundColor Yellow
         }
@@ -4443,7 +4482,7 @@ function Restore-WelaIisBackup {
             $writes++
             switch ($item.Group) {
                 'W3cLogging' { $null = Invoke-WelaIisAppcmd -Arguments @('restore', 'backup', $Id) }
-                'DfirLogging' { Set-WelaIisEventLogText (Get-WelaIisEventLogDefinition $item.Key).Name $item.Before }
+                'DfirLogging' { Set-WelaIisEventLogText (Get-WelaIisEventLogDefinition $item.Key).Name $item.Before $item.After }
                 'Sacl' { Set-WelaIisSaclImage $item.Target $item.Before }
                 'AuditPolicy' {
                     switch ($item.Key) {
@@ -4517,10 +4556,7 @@ function Set-WelaIisW3cLogging {
                 if ($scope.App) { $arguments += $scope.App }
                 $arguments += @('-section:system.webServer/httpLogging', '/dontLog:false', '/selectiveLogging:LogAll', '/commit:apphost')
             }
-            if ($Backup.Started -notcontains 'IIS') {
-                Start-WelaIisChange $Backup 'IIS' (Get-WelaIisConfigFingerprint $Backup.Id)
-            }
-            $null = Invoke-WelaIisAppcmd -Arguments $arguments
+            Invoke-WelaIisConfigChange $Backup 'W3cLogging' $arguments
             if (-not (Test-WelaIisScopeCompliant (Get-WelaIisScopeState $scope))) { throw 'the settings did not read back' }
             Add-WelaIisResult $Results $scope.Id 'Applied' "appcmd $($arguments -join ' ')" -Application $scope.App
         } catch { Add-WelaIisResult $Results $scope.Id 'Failed' "$_" -Application $scope.App }
@@ -4546,17 +4582,21 @@ function Get-WelaIisEventLogDefinition {
 }
 
 function Set-WelaIisEventLogText {
-    # Writes the exact state recorded by ConvertTo-WelaIisEventLogText. Disable before
-    # resizing and resize before enabling, as configure does for other logs.
-    param([string]$Name, [string]$Text)
+    # Keep the two properties in a single channel update. Separate sl calls could
+    # leave a half-configured log matching neither side of the restore check.
+    param([string]$Name, [string]$Text, [string]$Expected)
     if ($Text -cnotmatch '\AEnabled=(True|False);MaxSize=([1-9][0-9]{0,18})\z') { throw "Invalid event log state for $Name." }
     $enabled = $Matches[1] -eq 'True'
     $size = [long]$Matches[2]
     $current = Read-WelaIisEventLog $Name
     if (-not $current.Exists) { throw "$Name is not registered." }
-    if (-not $enabled -and $current.Enabled) { Invoke-WelaIisWevtutil @('sl', $Name, '/e:false') }
-    if ([long]$current.MaxSize -ne $size) { Invoke-WelaIisWevtutil @('sl', $Name, "/ms:$size") }
-    if ($enabled -and -not $current.Enabled) { Invoke-WelaIisWevtutil @('sl', $Name, '/e:true') }
+    $actual = ConvertTo-WelaIisEventLogText $current
+    if ($actual -ceq $Text) { return }
+    if ($actual -cne $Expected) { throw "$Name changed before the write. Review the current settings." }
+    $arguments = @('sl', $Name)
+    if ([long]$current.MaxSize -ne $size) { $arguments += "/ms:$size" }
+    if ($enabled -ne $current.Enabled) { $arguments += "/e:$($enabled.ToString().ToLowerInvariant())" }
+    Invoke-WelaIisWevtutil -Arguments $arguments
     if ((ConvertTo-WelaIisEventLogText (Read-WelaIisEventLog $Name)) -cne $Text) { throw "$Name did not read back as $Text." }
 }
 
@@ -4577,11 +4617,18 @@ function Set-WelaIisDfirLogging {
     param($Plan, $Results, [switch]$Describe, $Backup)
     $dfir = $Plan.Dfir
     if ($dfir.Status -eq 'NotInstalled') { return }
+    $recheck = @($dfir.Scopes | Where-Object { $_.RecheckXff }).Count
+    if ($Describe -and $recheck) {
+        "Recheck $recheck site(s) after updating the defaults. Add X-Forwarded-For only to existing site lists that still lack it."
+    }
+    $needsXff = @{}
     foreach ($scope in @($dfir.Scopes)) {
         # Unsupported settings are listed in the report and are not errors.
-        if ($scope.Status -in @('AlreadyCompliant', 'FollowsSiteDefaults', 'Unsupported')) { continue }
+        if ($scope.Status -in @('AlreadyCompliant', 'Unsupported')) { continue }
         $label = if ($scope.Kind -eq 'LogFile') { "$($scope.Id) (recommended fields)" } else { $scope.Id }
-        if ($scope.Status -ne 'ChangeRequired') {
+        if ($scope.Status -eq 'FollowsSiteDefaults') {
+            if (-not $scope.RecheckXff -or -not $needsXff.ContainsKey($scope.Site)) { continue }
+        } elseif ($scope.Status -ne 'ChangeRequired') {
             if (-not $Describe) { Add-WelaIisResult $Results $label $(if ($scope.Status -eq 'Blocked') { 'Blocked' } else { 'Failed' }) $scope.Diagnostic }
             continue
         }
@@ -4602,7 +4649,7 @@ function Set-WelaIisDfirLogging {
                 $state = Read-WelaIisEventLog $name
                 if (Test-WelaIisEventLogCompliant $state $scope.Definition) { Add-WelaIisResult $Results $label 'AlreadyCompliant' 'Already configured'; continue }
                 Start-WelaIisChange $Backup "EventLog:$name" (ConvertTo-WelaIisEventLogText $state)
-                Set-WelaIisEventLogText $name $scope.After
+                Set-WelaIisEventLogText $name $scope.After $scope.Before
                 Add-WelaIisResult $Results $label 'Applied' "Enabled, maximum size $([long]($scope.After -replace '^.*MaxSize=', '') / 1MB) MB (wevtutil sl)"
                 continue
             }
@@ -4618,11 +4665,18 @@ function Set-WelaIisDfirLogging {
                 if (-not $local.Count) { throw "The site follows the site defaults, which still lack: $($missing -join ', ')" }
                 $arguments = @('set', 'site', $scope.Site) + @(Get-WelaIisDfirArguments 'logFile' $fresh.LogFile $local)
             }
-            if ($Backup.Started -notcontains 'IIS') {
-                Start-WelaIisChange $Backup 'IIS' (Get-WelaIisConfigFingerprint $Backup.Id)
+            Invoke-WelaIisConfigChange $Backup 'DfirLogging' $arguments
+            $updated = (Get-WelaIisScopeState $scope).LogFile
+            if (@(Get-WelaIisDfirMissing $updated).Count) { throw 'the settings did not read back' }
+            if ($scope.Id -eq 'Site defaults' -and $recheck) {
+                # Read all sites once. Only a site still missing the header needs
+                # an individual check before writing to its own non-empty list.
+                foreach ($site in (Read-WelaIisSites $updated)) {
+                    if ($site.LogFile.CustomFields.Count -and (Get-WelaIisXffState $site.LogFile.CustomFields) -eq 'Missing') {
+                        $needsXff[$site.Name] = $true
+                    }
+                }
             }
-            $null = Invoke-WelaIisAppcmd -Arguments $arguments
-            if (@(Get-WelaIisDfirMissing (Get-WelaIisScopeState $scope).LogFile).Count) { throw 'the settings did not read back' }
             Add-WelaIisResult $Results $label 'Applied' "appcmd $($arguments -join ' ')"
         } catch { Add-WelaIisResult $Results $label 'Failed' "$_" }
     }
@@ -4940,6 +4994,7 @@ switch ($Cmd.ToLower()) {
                 Write-Host 'It never installs features or changes the central logging mode.'
                 Write-Host 'Hosts without W3SVC are skipped. Check log capacity and query-string privacy.'
                 Write-Host 'Restoring the AppCmd backup (W3cLogging or DfirLogging) stops IIS and reverts server-wide settings.'
+                Write-Host 'Only groups that changed IIS select that backup. Restoring event logs alone leaves IIS running.'
                 Write-Host 'Use -Control AuditPolicy,Sacl to restore Windows auditing only.'
             } else {
                 Write-Host '  -IncludeNoisy            Also add high-volume service, TaskCache and profile entries.'
