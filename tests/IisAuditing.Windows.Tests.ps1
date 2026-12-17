@@ -18,6 +18,18 @@ $appcmd = Join-Path $env:SystemRoot 'System32\inetsrv\appcmd.exe'; $apphost = Jo
 $backupRoot = Join-Path $env:SystemRoot 'System32\inetsrv\backup'
 function Assert($Value, $Message) { if (-not $Value) { throw $Message }; $script:count++ }
 function Save($Name, $Value) { ConvertTo-Json -InputObject $Value -Depth 10 | Set-Content -LiteralPath (Join-Path $root $Name) -Encoding UTF8 }
+function Restore-FixtureConfig([byte[]]$Bytes) {
+    # IIS sometimes still holds applicationHost.config immediately after AppCmd exits.
+    # Retry only Windows sharing/lock violations, for at most five seconds.
+    for ($attempt = 0; ; $attempt++) {
+        try { [IO.File]::WriteAllBytes($apphost, $Bytes); return }
+        catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($attempt -ge 50 -or $cause -isnot [IO.IOException] -or ($cause.HResult -band 0xffff) -notin @(32, 33)) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
 function Native([string]$File, [string[]]$Arguments, [int[]]$Codes = @(0)) {
     $prior = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = $null
     $out = @(& $File @Arguments 2>&1); $code = $global:LASTEXITCODE; $ErrorActionPreference = $prior
@@ -64,7 +76,8 @@ $preModule = @()
 if ($installed -and (Test-WelaIisWebService)) {
     $pre = Public 'preinstall-audit' @()
     $preLogging = Get-WelaIisW3cPlan
-    Assert ($pre.ExitCode -eq [int]($preLogging.Status -ne 'Read')) "Audit exits nonzero for blocked or unreadable logging: $($pre.Output)"
+    $preDfir = Get-WelaIisDfirPlan $preLogging
+    Assert ($pre.ExitCode -eq [int]($preLogging.Status -ne 'Read' -or $preDfir.Status -ne 'Read')) "Audit exits nonzero for blocked or unreadable logging: $($pre.Output)"
     $preModule = @($preLogging.Scopes | Where-Object { $_.Id -eq 'IIS HTTP Logging module' })
     if ($preModule.Count) { Assert ($pre.Output -match '\[BLOCKED\] IIS HTTP Logging module' -and $pre.Output -match '\[MISSING\] NemesIIS request rules') 'A missing HTTP Logging role service blocks the W3C rules.' }
 }
@@ -121,7 +134,20 @@ if (-not (ProfileLoaded)) {
 $null = Native $appcmd @('start', 'apppool', "/apppool.name:$profilePool")
 StartProfilePool
 function SiteDefaultFlags { ConvertTo-WelaIisFlagList ([xml](Native $appcmd @('list', 'config', '-section:system.applicationHost/sites', '/config:*', '/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('logExtFileFlags') }
+function SiteDefaultLog { ([xml](Native $appcmd @('list', 'config', '-section:system.applicationHost/sites', '/config:*', '/xml'))).SelectSingleNode('//siteDefaults/logFile') }
+function LogText([string]$Name) { ConvertTo-WelaIisEventLogText (Read-WelaIisEventLog $Name) }
+function SetLog([string]$Name, [string]$Text) { Set-WelaIisEventLogText $Name $Text (LogText $Name) }
+$logNames = @($WelaIisEventLogs | ForEach-Object Name)
+$store = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'WELA-IisAuditing'
+function StoreFiles { @(if (Test-Path -LiteralPath $store) { Get-ChildItem -LiteralPath $store -File | ForEach-Object Name }) }
+$originalStore = @(StoreFiles)
 $originalHost = [IO.File]::ReadAllBytes($apphost)
+# The IIS channels exist once IIS (with HTTP Logging) is installed. Record them, then own their start state.
+$originalLogs = @{}
+foreach ($name in $logNames) {
+    Assert ((Read-WelaIisEventLog $name).Exists) "$name is registered after installing IIS."
+    $originalLogs[$name] = LogText $name
+}
 $originalMasks = @{ $fs = Get-WelaIisAuditPolicyMask -Guid $fs; $reg = Get-WelaIisAuditPolicyMask -Guid $reg }
 $originalPrecedence = Get-WelaIisPrecedence
 Assert ($originalPrecedence.State -ne 'Unknown') 'The original precedence value is one the fixture can restore.'
@@ -135,7 +161,7 @@ foreach ($t in $targets) {
     $originalSacl[$t.NativeName] = [Convert]::ToBase64String([WELA.IisNative]::ReadSacl($t.NativeName, $t.NativeType))
     if ($t.Kind -eq 'FileSystem') { $originalDacl[$t.NativeName] = (Get-Acl -LiteralPath $t.NativeName).GetSecurityDescriptorSddlForm('Owner, Group, Access') }
 }
-Save 'original.json' @{ PreinstalledIis = $installed; PreinstallModuleScope = $preModule; Masks = $originalMasks; Precedence = $originalPrecedence; Targets = $targets; Descriptors = $originalSacl; Dacls = $originalDacl; Engine = $PSVersionTable.PSVersion.ToString(); Build = [Environment]::OSVersion.Version.ToString(); Commit = $env:GITHUB_SHA }
+Save 'original.json' @{ PreinstalledIis = $installed; PreinstallModuleScope = $preModule; EventLogs = $originalLogs; Masks = $originalMasks; Precedence = $originalPrecedence; Targets = $targets; Descriptors = $originalSacl; Dacls = $originalDacl; Engine = $PSVersionTable.PSVersion.ToString(); Build = [Environment]::OSVersion.Version.ToString(); Commit = $env:GITHUB_SHA }
 Assert (@($targets | Where-Object Kind -eq 'FileSystem').Count -ge 1) 'The component store holds at least one aspnet_webadmin default.aspx.'
 $autogen = @($targets | Where-Object NativeName -like 'MACHINE\*')
 Assert (@($targets | Where-Object { $_.NativeName -eq $profileTarget -and $_.Loaded }).Count -eq 1) 'The loaded profile of a pool with loadUserProfile=true is a target.'
@@ -153,7 +179,9 @@ try {
     $beforePrecedence = Get-WelaIisPrecedence
     Assert ($beforePrecedence.State -eq $(if ($PSVersionTable.PSEdition -eq 'Desktop') { 'NotConfigured' } else { 'Disabled' })) 'The fixture owns its initial policy precedence.'
     SetMask $fs 2; SetMask $reg 0
-    $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/sites', '/siteDefaults.logFile.logExtFileFlags:Date,Time,ClientIP,UriStem,HttpStatus', '/commit:apphost')
+    foreach ($name in $logNames) { SetLog $name 'Enabled=False;MaxSize=1052672' }
+    # IIS defaults already log ServerIP, BytesSent, BytesRecv, ServerPort and Referer. Start without them.
+    $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/sites', '/siteDefaults.logFile.logExtFileFlags:Date,Time,ClientIP,UriStem,HttpStatus', '/siteDefaults.logFile.logTargetW3C:File', '/commit:apphost')
     # Set the application first, so its local override remains when the server is
     # changed to the same value. Equal effective values cannot prove inheritance.
     $null = Native $appcmd @('set', 'config', 'Default Web Site/', '-section:system.webServer/httpLogging', '/selectiveLogging:LogError', '/commit:apphost')
@@ -165,6 +193,8 @@ try {
     $audit = Public 'audit' @()
     Assert ($audit.ExitCode -eq 0 -and $audit.Output -match '\[MISSING\] File System success auditing' -and $audit.Output -match '\[MISSING\] Site defaults: UriQuery, HttpSubStatus, Win32Status, Method, UserName, UserAgent, TimeTaken') "Audit reports what is missing: $($audit.Output)"
     Assert ((Get-WelaIisAuditPolicyMask -Guid $fs) -eq 2 -and ((SiteDefaultFlags) -join ',') -ceq 'Date,Time,ClientIP,UriStem,HttpStatus' -and @(WelaBackups).Count -eq $originalBackups.Count) 'Audit changes nothing.'
+    Assert ($audit.Output -match '(?m)^\s+\[MISSING\] Site defaults: BytesSent, BytesRecv, Host, ServerIP, ServerPort, Referer, ProtocolVersion, ComputerName, X-Forwarded-For \(custom field\), logTargetW3C includes ETW\s*$' -and $audit.Output -match '\[MISSING\] Event log Microsoft-IIS-Logging/Logs: enabled, maximum size 128 MB or more' -and $audit.Output -match '\[MISSING\] Event log Microsoft-IIS-Configuration/Operational') "Audit lists the recommended DFIR logging separately: $($audit.Output)"
+    Assert ($audit.Output.IndexOf('Recommended logging for investigations (DFIR):') -gt $audit.Output.IndexOf('Detection rules:') -and (LogText $logNames[0]) -ceq 'Enabled=False;MaxSize=1052672') 'The DFIR section follows the rules, and Audit changes no event log.'
 
     $configure = Public 'configure' @('-Auto')
     Assert ($configure.ExitCode -eq 0 -and $configure.Output -notmatch '\[ERROR\]') "Configure succeeds: $($configure.Output)"
@@ -179,6 +209,12 @@ try {
     foreach ($field in $WelaIisW3cFields) { Assert ($flags -contains $field) "Site defaults log $field." }
     Assert (([xml](Native $appcmd @('list', 'config', '-section:system.webServer/httpLogging', '/config:*', '/xml'))).SelectSingleNode('//*[@selectiveLogging]').GetAttribute('selectiveLogging') -ceq 'LogAll') 'Every request is logged.'
     Assert ((Read-WelaIisHttpLogging 'Default Web Site/').selectiveLogging -eq 'LogAll') 'The matching application override is fixed in the first run.'
+    foreach ($field in $WelaIisDfirW3cFields) { Assert ($flags -contains $field) "Site defaults log the recommended field $field." }
+    $defaultsLog = SiteDefaultLog
+    Assert (@(ConvertTo-WelaIisFlagList $defaultsLog.GetAttribute('logTargetW3C')) -contains 'File' -and @(ConvertTo-WelaIisFlagList $defaultsLog.GetAttribute('logTargetW3C')) -contains 'ETW') 'The site defaults write W3C records to the file and to ETW.'
+    Assert ($null -ne $defaultsLog.SelectSingleNode("customFields/add[@logFieldName='X-Forwarded-For' and @sourceName='X-Forwarded-For' and @sourceType='RequestHeader']")) 'The site defaults log the X-Forwarded-For request header.'
+    foreach ($name in $logNames) { Assert ((LogText $name) -ceq "Enabled=True;MaxSize=$(128MB)") "$name is enabled with 128 MB." }
+    Assert ($configure.Output -match '\[OK\] Site defaults \(recommended fields\)' -and $configure.Output -match '\[OK\] Event log Microsoft-IIS-Logging/Logs') 'Configure reports the recommended changes.'
     $newBackups = @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })
     Assert ($newBackups.Count -eq 1 -and $configure.Output -match [regex]::Escape("appcmd restore backup $($newBackups[0])")) 'IIS configuration is backed up once and the restore command is printed.'
     $id = $newBackups[0]
@@ -188,10 +224,12 @@ try {
     Assert ($list.ExitCode -eq 0 -and $list.Output -match $id -and $configure.Output -match "Restore -Backup $id") 'The protected rollback record has the same ID as the IIS backup.'
     $saved = Read-WelaIisBackupFile $id before
     $receipt = Read-WelaIisBackupFile $id after
+    Assert (($receipt.IisControls -join ',') -ceq 'W3cLogging,DfirLogging') 'The protected receipt identifies both controls that changed IIS.'
     $duplicateRejected = $false
     try { Write-WelaIisBackupFile $id before ([pscustomobject]@{ Id = 'duplicate' }) } catch { $duplicateRejected = $true }
     Assert ($duplicateRejected -and (Read-WelaIisBackupFile $id before).Id -ceq $id -and -not (Test-Path -LiteralPath (Join-Path $store "$id.before.pending"))) 'An existing original is never overwritten by another backup.'
     Assert ($saved.Id -ceq $id -and $receipt.Started -contains 'IIS' -and $receipt.Started -contains 'Precedence' -and $receipt.Started -contains 'Registry' -and $receipt.Started -contains 'FileSystem') 'Windows and IIS changes share a verified restore point.'
+    foreach ($name in $logNames) { Assert ($receipt.Started -contains "EventLog:$name" -and @($saved.Items | Where-Object { $_.Key -ceq "EventLog:$name" -and $_.Before -ceq 'Enabled=False;MaxSize=1052672' }).Count -eq 1) "The restore point holds the original $name settings." }
     Assert (@($saved.Items | Where-Object Group -eq 'Sacl').Count -gt 0) 'The protected record contains SACL originals.'
     $after = Get-WelaIisAuditPlan
     Assert (@($after.Rules | Where-Object { $_.State -notin @('Ready', 'NotApplicable') }).Count -eq 0 -and $configure.Output -match '\[READY\] IIS2Bleed request rules') "Every applicable rule has its prerequisites: $(@($after.Rules | ForEach-Object { $_.Id + '=' + $_.State }) -join ', ')"
@@ -206,7 +244,14 @@ try {
     if ($autogen.Count) { $null = Native 'reg.exe' @('query', ($autogen[0].Display)) }
     $null = Native 'reg.exe' @('query', "HKU\$profileSid\Software\Microsoft\ASP.NET\4.0.30319.0")
     $null = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/' -ErrorAction SilentlyContinue
-    try { $null = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/wela~1.htm?probe=1' } catch {}
+    # Behind a proxy, c-ip is the proxy. The custom field records the client it reports.
+    try { $null = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost/wela~1.htm?probe=1' -Headers @{ 'X-Forwarded-For' = '203.0.113.50'; 'Referer' = 'http://referrer.example/wela' } } catch {}
+    # A harmless handler added and removed again shows up in the IIS configuration log. Put the
+    # exact bytes back so that the restore below still matches the post-change fingerprint.
+    $beforeHandler = [IO.File]::ReadAllBytes($apphost)
+    $null = Native $appcmd @('set', 'config', '-section:system.webServer/handlers', "/+[name='WelaFixtureHandler',path='wela-fixture.txt',verb='GET',modules='StaticFileModule',resourceType='File']", '/commit:apphost')
+    $null = Native $appcmd @('set', 'config', '-section:system.webServer/handlers', "/-[name='WelaFixtureHandler']", '/commit:apphost')
+    Restore-FixtureConfig $beforeHandler
     $key = if ($autogen.Count) { '\REGISTRY\' + $autogen[0].NativeName }
     $profileValues = "\REGISTRY\USER\$profileSid\Software\Microsoft\ASP.NET\4.0.30319.0"
     # The Security log can lag behind the access; poll instead of sleeping once.
@@ -225,20 +270,39 @@ try {
     Assert ($fileEvents.Count -ge 1) 'Reading default.aspx produced Security 4663 with ReadData.'
     if ($key) { Assert ($keyEvents.Count -ge 1) 'Querying AutoGenKeys produced Security 4663 with Query/Enumerate.' }
     Assert ($profileEvents.Count -ge 1) 'Querying the keys in the pool profile produced Security 4663 with Query/Enumerate.'
+    $deadline = (Get-Date).AddSeconds(90)
+    do {
+        $null = Native 'netsh.exe' @('http', 'flush', 'logbuffer')
+        $etwEvents = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-IIS-Logging/Logs'; StartTime = $since } -ErrorAction SilentlyContinue | ForEach-Object {
+            $x = [xml]$_.ToXml(); $d = @{ Id = $_.Id }; foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' }; [pscustomobject]$d
+        } | Where-Object { $_.'cs-uri-stem' -eq '/wela~1.htm' -and $_.CustomFields -match '203\.0\.113\.50' })
+        $configEvents = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-IIS-Configuration/Operational'; StartTime = $since } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'WelaFixtureHandler' } | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Message = $_.Message } })
+        if ($etwEvents.Count -and $configEvents.Count) { break }; Start-Sleep -Seconds 3
+    } while ((Get-Date) -lt $deadline)
+    Assert ($etwEvents.Count -ge 1 -and $etwEvents[0].Id -eq 6200) 'The ETW copy of the request, including X-Forwarded-For, reached Microsoft-IIS-Logging/Logs.'
+    Assert ($configEvents.Count -ge 1) 'The handler change reached Microsoft-IIS-Configuration/Operational.'
     $siteId = ([xml](Native $appcmd @('list', 'site', 'Default Web Site', '/xml'))).SelectSingleNode('//SITE').GetAttribute('SITE.ID')
     $directory = [Environment]::ExpandEnvironmentVariables(([xml](Native $appcmd @('list', 'config', '-section:system.applicationHost/sites', '/config:*', '/xml'))).SelectSingleNode('//siteDefaults/logFile').GetAttribute('directory'))
     $logDir = Join-Path $directory "W3SVC$siteId"; $lines = @(); $deadline = (Get-Date).AddSeconds(60)
     do {
         $null = Native 'netsh.exe' @('http', 'flush', 'logbuffer')
         # -split gives plain strings; Get-Content lines carry provider properties that make ConvertTo-Json hang on 5.1.
-        if (Test-Path -LiteralPath $logDir) { $log = Get-ChildItem -LiteralPath $logDir -Filter *.log | Sort-Object LastWriteTime | Select-Object -Last 1; if ($log) { $lines = @((Get-Content -Raw -LiteralPath $log.FullName) -split "`r?`n" | Where-Object { $_ }) } }
+        # Custom fields make IIS start a separate u_ex*_x.log file. Read the file that holds the probe.
+        if (Test-Path -LiteralPath $logDir) {
+            foreach ($log in @(Get-ChildItem -LiteralPath $logDir -Filter *.log | Sort-Object LastWriteTime -Descending)) {
+                $lines = @((Get-Content -Raw -LiteralPath $log.FullName) -split "`r?`n" | Where-Object { $_ })
+                if (@($lines | Where-Object { $_ -match '/wela~1\.htm probe=1 ' }).Count) { break }
+            }
+        }
         if (@($lines | Where-Object { $_ -match '/wela~1\.htm probe=1 ' }).Count) { break }; Start-Sleep -Seconds 3
     } while ((Get-Date) -lt $deadline)
     Assert ($lines.Count) "IIS wrote a W3C log in $logDir."
     $header = @($lines | Where-Object { $_ -like '#Fields:*' })[-1]
     foreach ($field in @('date', 'time', 'c-ip', 'cs-method', 'cs-uri-stem', 'cs-uri-query', 'cs-username', 'cs(User-Agent)', 'sc-status', 'sc-substatus', 'sc-win32-status', 'time-taken')) { Assert ((($header -split ' ') | Select-Object -Skip 1) -contains $field) "W3C header has $field." }
+    foreach ($field in @('sc-bytes', 'cs-bytes', 'cs-host', 's-ip', 's-port', 'cs(Referer)', 'cs-version', 's-computername', 'X-Forwarded-For')) { Assert ((($header -split ' ') | Select-Object -Skip 1) -contains $field) "W3C header has the recommended field $field." }
     Assert (@($lines | Where-Object { $_ -match '/wela~1\.htm probe=1 (\S+ )*404 ' }).Count -ge 1) 'The short-name request is logged with its query and 404.'
-    Save 'evidence.json' @{ FileEvents = $fileEvents; KeyEvents = $(if ($autogen.Count) { $keyEvents }); ProfileEvents = $profileEvents;LogHeader = $header; LogLines = @($lines | Where-Object { $_ -match 'wela~1' }); AutoGenKeys = $autogen.Count }
+    Assert (@($lines | Where-Object { $_ -match '/wela~1\.htm probe=1 ' -and $_ -match ' http://referrer\.example/wela ' -and $_ -match ' 203\.0\.113\.50$' }).Count -ge 1) 'The probe line records the referrer and the X-Forwarded-For client.'
+    Save 'evidence.json' @{ FileEvents = $fileEvents; KeyEvents = $(if ($autogen.Count) { $keyEvents }); ProfileEvents = $profileEvents;LogHeader = $header; LogLines = @($lines | Where-Object { $_ -match 'wela~1' }); AutoGenKeys = $autogen.Count; EtwEvents = $etwEvents; ConfigEvents = $configEvents }
 
     # A pool profile that is not loaded is reported, and a restore that needs it changes nothing.
     StopProfilePool
@@ -284,6 +348,7 @@ try {
     Assert ($restore.ExitCode -eq 0 -and $restore.Output -match 'Verified the selected settings' -and $restore.Output -match 'stops IIS') "Restore succeeds: $($restore.Output)"
     Assert ((Get-FileHash -LiteralPath $apphost).Hash -eq $fixtureHash) 'AppCmd restored the exact pre-Configure applicationHost.config bytes.'
     Assert ((Get-WelaIisAuditPolicyMask $fs) -eq 2 -and (Get-WelaIisAuditPolicyMask $reg) -eq 0 -and (Get-WelaIisPrecedence).State -eq $beforePrecedence.State) 'Original masks and policy precedence restored.'
+    foreach ($name in $logNames) { Assert ((LogText $name) -ceq 'Enabled=False;MaxSize=1052672') "Restore returned $name to disabled, 1 MB." }
     # AppCmd restarted IIS, which unloaded the pool profile. Checking its entry needs it loaded.
     StartProfilePool
     $restoredAgain = Public 'restore-repeat' $restoreArgs
@@ -298,11 +363,36 @@ try {
     Assert ($centralScope.Count -eq 1 -and ($centralScope[0].Missing -join ',') -ceq 'SiteName') 'Central W3C needs a site identity even with all per-site fields.'
     $centralRun = Public 'central-configure' @('-Action', 'Configure', '-Control', 'W3cLogging', '-Auto')
     Assert ($centralRun.ExitCode -eq 0) "Central configuration succeeds: $($centralRun.Output)"
+    $centralBackups = @(WelaBackups | Where-Object { $originalBackups -notcontains $_ -and $_ -ne $id })
+    Assert ($centralBackups.Count -eq 1) 'The central W3C-only change has its own AppCmd backup.'
+    $currentHash = (Get-FileHash -LiteralPath $apphost).Hash
+    $wrongGroup = Public 'restore-unrelated' @('-Action', 'Restore', '-Control', 'DfirLogging', '-Backup', $centralBackups[0], '-Auto')
+    Assert ($wrongGroup.ExitCode -eq 1 -and $wrongGroup.Output -match 'no attempted changes' -and (Get-FileHash -LiteralPath $apphost).Hash -ceq $currentHash) "DfirLogging must leave a W3C-only backup alone: $($wrongGroup.Output)"
     $central = Read-WelaIisCentralLog
     Assert ($central.Mode -eq 'CentralW3C' -and (ConvertTo-WelaIisFlagList $central.LogFile.logExtFileFlags) -contains 'SiteName') 'IIS records the site in central W3C mode.'
+    # Central W3C logs take the recommended fields, but IIS has no custom fields or ETW target for them.
+    $centralDfir = Public 'central-dfir' @('-Action', 'Configure', '-Control', 'DfirLogging', '-Auto')
+    $central = Read-WelaIisCentralLog
+    Assert ($centralDfir.ExitCode -eq 0 -and $centralDfir.Output -match '\[UNSUPPORTED\] X-Forwarded-For and the ETW copy' -and $centralDfir.Output -notmatch '\[ERROR\]') "Central DfirLogging succeeds and reports what central logs cannot store: $($centralDfir.Output)"
+    foreach ($field in $WelaIisDfirW3cFields) { Assert ((ConvertTo-WelaIisFlagList $central.LogFile.logExtFileFlags) -contains $field) "The central W3C log records $field." }
     Save 'central.json' $central
+
+    # Two matching lists are not necessarily inherited. Give the site an explicit
+    # logFile before appending a field, then add the same field to the defaults.
+    $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/log', '/centralLogFileMode:Site', '/commit:apphost')
+    $null = Native $appcmd @('set', 'site', 'Default Web Site', '/logFile.period:Hourly')
+    $field = "customFields.[logFieldName='X-Wela-Test',sourceName='X-Wela-Test',sourceType='RequestHeader']"
+    $null = Native $appcmd @('set', 'site', 'Default Web Site', "/+logFile.$field")
+    $null = Native $appcmd @('set', 'config', '-section:system.applicationHost/sites', "/+siteDefaults.logFile.$field", '/commit:apphost')
+    $matching = Public 'matching-field-lists' @('-Control', 'DfirLogging', '-Auto')
+    Assert ($matching.ExitCode -eq 0 -and $matching.Output -match 'Recheck \d+ site') "Matching lists are fixed in one pass: $($matching.Output)"
+    $xml = [xml]([IO.File]::ReadAllText($apphost))
+    foreach ($path in @('//siteDefaults', "//site[@name='Default Web Site']")) {
+        $names = @($xml.SelectNodes("$path/logFile/customFields/add") | ForEach-Object { $_.GetAttribute('logFieldName') })
+        Assert (($names -join ',') -ceq 'X-Wela-Test,X-Forwarded-For') "$path keeps its custom field and gains X-Forwarded-For exactly once."
+    }
 } catch { $failure = $_ } finally {
-    try { [IO.File]::WriteAllBytes($apphost, $originalHost) } catch { $cleanupErrors += "applicationHost.config: $_" }
+    try { Restore-FixtureConfig $originalHost } catch { $cleanupErrors += "applicationHost.config: $_" }
     foreach ($name in @(WelaBackups | Where-Object { $originalBackups -notcontains $_ })) {
         try {
             $null = Native $appcmd @('delete', 'backup', $name)
@@ -312,6 +402,10 @@ try {
             }
         } catch { $cleanupErrors += "IIS backup ${name}: $_" }
     }
+    foreach ($name in @(StoreFiles | Where-Object { $originalStore -notcontains $_ })) {
+        try { Remove-Item -LiteralPath (Join-Path $store $name) -Force } catch { $cleanupErrors += "WELA backup file ${name}: $_" }
+    }
+    foreach ($name in @($originalLogs.Keys)) { try { SetLog $name $originalLogs[$name] } catch { $cleanupErrors += "event log ${name}: $_" } }
     foreach ($g in @($fs, $reg)) { try { SetMask $g $originalMasks[$g] } catch { $cleanupErrors += "audit mask ${g}: $_" } }
     try {
         if ($originalPrecedence.State -eq 'NotConfigured') { Remove-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name SCENoApplyLegacyAuditPolicy -ErrorAction SilentlyContinue }
@@ -329,7 +423,9 @@ try {
             if ((SaclText $t) -cne $before) { $cleanupErrors += "SACL not restored on $($t.Display)" }
         } catch { $cleanupErrors += "SACL $($t.Display): $_" }
     }
-    $final = @{ Masks = @{ $fs = Get-WelaIisAuditPolicyMask -Guid $fs; $reg = Get-WelaIisAuditPolicyMask -Guid $reg }; Precedence = Get-WelaIisPrecedence; ApplicationHostRestored = ([Convert]::ToBase64String([IO.File]::ReadAllBytes($apphost)) -ceq [Convert]::ToBase64String($originalHost)); Backups = @(WelaBackups); Errors = $cleanupErrors }
+    $finalLogs = @{}; foreach ($name in @($originalLogs.Keys)) { try { $finalLogs[$name] = LogText $name } catch { $finalLogs[$name] = "$_" } }
+    if (@($originalLogs.Keys | Where-Object { $finalLogs[$_] -cne $originalLogs[$_] }).Count) { $cleanupErrors += 'Event log settings differ from the original.' }
+    $final = @{ EventLogs = $finalLogs; Masks = @{ $fs = Get-WelaIisAuditPolicyMask -Guid $fs; $reg = Get-WelaIisAuditPolicyMask -Guid $reg }; Precedence = Get-WelaIisPrecedence; ApplicationHostRestored = ([Convert]::ToBase64String([IO.File]::ReadAllBytes($apphost)) -ceq [Convert]::ToBase64String($originalHost)); Backups = @(WelaBackups); Errors = $cleanupErrors }
     if ($final.Masks[$fs] -ne $originalMasks[$fs] -or $final.Masks[$reg] -ne $originalMasks[$reg] -or -not $final.ApplicationHostRestored -or $final.Precedence.State -ne $originalPrecedence.State -or $final.Backups.Count -ne $originalBackups.Count) { $cleanupErrors += 'Final state differs from the original.' }
     Save 'cleanup.json' $final
 }

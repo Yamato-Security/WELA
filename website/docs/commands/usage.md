@@ -367,6 +367,43 @@ Kumade's log checks for the **IIS access bypass (CVE-2026-105519)**. The rule se
 
 In **Central W3C** mode, WELA also requires `SiteName` (`s-sitename`) for both correlation checks. It keeps requests to different sites in the same log separate. Per-site logs already identify the site by its `W3SVC<n>` folder. WELA includes `cs-method` in both modes for investigating suspicious requests.
 
+### Recommended logging for investigations
+
+`audit-iis` also lists the logging that helps when you investigate a compromised web server. It
+appears in a separate **Recommended logging for investigations (DFIR)** section after the detection
+rules. No detection rule reads these settings, so they never change a rule's `[READY]` state. Most of
+this information cannot be recovered later if IIS did not log it.
+
+| Setting | Why |
+| --- | --- |
+| Custom field `X-Forwarded-For` (request header) | When `c-ip` identifies a proxy, this header can help trace the client. Only trust addresses added by a known proxy. Clients can supply their own values. |
+| `sc-bytes`, `cs-bytes` | Data volume: exfiltration, large uploads, web shells being written. |
+| `cs-host` | Which virtual host was targeted on a shared binding, and Host header tricks. |
+| `s-ip`, `s-port` | Which binding was hit on servers with several addresses or unusual ports. |
+| `cs(Referer)` | Navigation chains. Web shells are usually requested without a referrer. |
+| `cs-version` | The HTTP version, a weak client fingerprint. |
+| `s-computername` | Identifies the server once logs from several servers are combined. |
+| `ETW` in `logTargetW3C`, with the `Microsoft-IIS-Logging/Logs` event log enabled | A copy of every request record in an event log. It survives deletion of the log files and can be forwarded with Windows Event Forwarding. |
+| `Microsoft-IIS-Configuration/Operational` event log enabled | Records IIS configuration changes, such as an added native module or handler, a common way to keep access to an IIS server. |
+
+The output uses the IIS names of the fields: `BytesSent`, `BytesRecv`, `Host`, `ServerIP`,
+`ServerPort`, `Referer`, `ProtocolVersion` and `ComputerName`. WELA expects both event logs to be
+enabled with a maximum size of at least 128 MB, the size its baseline uses for other operational
+logs. A custom field that already logs the `X-Forwarded-For` header, or the `HTTP_X_FORWARDED_FOR`
+server variable, counts under any name.
+
+- The custom field and the ETW target need IIS 8.5 or later. Central W3C logs cannot include custom
+  fields or write to ETW. WELA shows these cases as `[UNSUPPORTED]`, which is not an error. Per-site
+  logging supports both, but WELA does not change the central logging mode for you.
+- An event log that is not registered on the host is also `[UNSUPPORTED]`.
+- If a field named `X-Forwarded-For` logs another source, WELA reports `[BLOCKED]` even when a
+  different column records the correct header. WELA preserves both fields.
+- `cs(Cookie)` stays off because it is large and contains session tokens. If you need it, add
+  `Cookie` to the log fields yourself.
+
+Missing recommendations are `[MISSING]` findings and do not change the exit code. If an event log
+cannot be read, WELA shows `[UNKNOWN]` and `audit-iis` exits with `1`.
+
 Run WELA as an administrator. `audit-iis` is read-only. It reports each setting
 and explains which prerequisites are missing for each rule. If the IIS web service (`W3SVC`) is
 absent, `audit-iis` and `configure-iis` report `[N/A]` and leave the system-wide audit policy unchanged. A stopped
@@ -378,7 +415,7 @@ reports `[UNKNOWN]` and stops before changing any settings.
 Existing IIS backup IDs still work on the same server. IIS and `configure-sacl` backup IDs are separate.
 
 `configure-iis` lists the planned changes and asks for confirmation unless you pass
-`-Auto`. Omitting `-Control` selects all three groups. To limit the changes, specify one or
+`-Auto`. Omitting `-Control` selects all four groups. To limit the changes, specify one or
 more names, for example `-Control AuditPolicy,Sacl`. WELA rejects empty names and unknown
 arguments before checking the host. Use `audit-iis` to preview the settings. WELA does not support `-WhatIf`.
 
@@ -415,6 +452,16 @@ arguments before checking the host. Use `audit-iis` to preview the settings. WEL
   W3C format and writes it to a file. It also sets `dontLog=false` and `selectiveLogging=LogAll` on
   the server. WELA then rechecks each affected application and changes only overrides that still
   prevent logging. Inherited settings stay inherited. Existing fields keep their order.
+- `DfirLogging`: through `appcmd.exe`, adds the [recommended fields](#recommended-logging-for-investigations)
+  to the site defaults (or to the central W3C log), adds `ETW` to `logTargetW3C` and adds an
+  `X-Forwarded-For` custom field (`sourceType` `RequestHeader`) to the site defaults. A site with its own
+  custom field list does not use the site defaults' custom fields, so WELA adds `X-Forwarded-For` to
+  that list. When the lists initially match, WELA rechecks the sites after updating the defaults
+  and adds the header only where it is still missing. A site with its own field list or log target
+  gets the missing values in its own settings. Sites that inherit a setting keep inheriting it, and existing fields and custom fields
+  are kept. It then enables `Microsoft-IIS-Logging/Logs` and `Microsoft-IIS-Configuration/Operational`
+  and raises their maximum size to 128 MB. A larger log keeps its size. `W3cLogging` alone does not
+  add these settings, and `DfirLogging` alone does not add the fields the rules need.
 
 ### Before applying changes
 
@@ -428,6 +475,9 @@ This keeps the privilege WELA enables to read audit entries scoped to that proce
 - Check free space, retention, log access and downstream parsers before enabling W3C logging for
   all requests. Query strings can contain sensitive values, and changing the format or fields
   can affect log consumers.
+- `DfirLogging` adds client addresses (`X-Forwarded-For`), referring pages and host names to the
+  logs. Check your privacy requirements. Allow at least 128 MB for each IIS event log.
+  IIS writes logs with custom fields to a new file with an `_x` suffix, such as `u_ex261217_x.log`.
 - Schedule a maintenance window if you may need to restore IIS. Avoid concurrent configuration
   changes while WELA runs.
 
@@ -443,6 +493,12 @@ command WELA prints. Backups are local to the server.
 | `AuditPolicy` | The File System and Registry success audit settings and the previous audit precedence value, including an absent value. Failure auditing and unrelated subcategories are left alone. |
 | `Sacl` | The original audit entries on the affected files and registry keys. The owner and access permissions are preserved. |
 | `W3cLogging` | A native AppCmd backup with the same ID. **[AppCmd restore stops IIS](https://learn.microsoft.com/en-us/iis/get-started/getting-started-with-iis/getting-started-with-appcmdexe)** and restores server-wide IIS configuration, including settings unrelated to logging. |
+| `DfirLogging` | WELA restores each event log's enabled state and maximum size in one update. It also restores the AppCmd backup if `DfirLogging` changed IIS settings. |
+
+WELA records which groups actually changed the IIS configuration. If `DfirLogging` changed only
+the two Windows event logs, restoring it leaves IIS running and preserves any `W3cLogging` changes.
+If both groups changed IIS, selecting either restores the **same server-wide AppCmd backup**.
+The restore plan lists both groups together. Older backups treat IIS changes as `W3cLogging`.
 
 From elevated 64-bit PowerShell on the original server, list the IDs and choose the one printed by
 the run you want to undo. Replace the example ID with that exact value.
@@ -460,6 +516,9 @@ To restore **only Windows auditing** without stopping IIS, use the following com
 .\WELA.ps1 configure-iis -Action Restore -Backup $id -Control AuditPolicy,Sacl
 ```
 
+An event log restore puts back the exact enabled state and maximum size. It does not delete events
+already in the log, so the log file can stay larger than the restored maximum.
+
 WELA compares the selected settings with their original and post-change values before writing.
 It skips settings already restored and refuses conflicting changes. A machine-only rollback
 does not inspect user profiles. To restore a profile entry, the same SID must be loaded and the
@@ -471,7 +530,7 @@ Group Policy changed a setting, review it before proceeding. You can select unaf
 separately. After restoring IIS, check service health and test the sites. Run `audit-iis` again to see
 which logging prerequisites are now missing.
 
-**Recovery limits.** This is a settings backup. It does not include website content, event logs or
+**Recovery limits.** This is a settings backup. It does not include website content, event log records or
 Group Policy objects. WELA refuses IIS writes for shared configuration or external logging sections
 that a local AppCmd snapshot cannot cover. Earlier changes can remain after a failure. WELA does
 not automatically roll them back. If a run is interrupted before the final record is written,
@@ -511,6 +570,7 @@ WELA reports the following conditions as `[BLOCKED]` and leaves them for an admi
 - Central **binary** logging, which writes no W3C text logs. Changing `centralLogFileMode` changes
   where every site logs, so do it deliberately.
 - An application pool keeps its machine keys in its user profile, and that profile is not loaded.
+- A custom field named `X-Forwarded-For` already logs a different source.
 
 WELA checks server, site and application settings. Review any [URL-specific logging overrides](https://learn.microsoft.com/en-us/iis/configuration/system.webserver/httplogging/) separately.
 WELA rechecks each affected setting before and after writing it and verifies the selected groups
@@ -543,6 +603,10 @@ line for a short-name request, and exercises the public restore command before f
 It also runs an application pool with `loadUserProfile=true`, checks the audit entry on the keys in
 its profile and the 4663 event from `reg.exe`, and confirms that WELA blocks restoration while
 the profile is unloaded. It reloads the profile through IIS before verifying rollback.
+For `DfirLogging`, it checks the recommended fields, the `X-Forwarded-For` custom field, the ETW
+target and both event logs after `configure-iis`, and finds a request's `X-Forwarded-For` value in the
+W3C log line and in a `Microsoft-IIS-Logging/Logs` event. It also adds and removes a test handler and
+finds the change in `Microsoft-IIS-Configuration/Operational`.
 
 #### IIS command examples
 Check what is missing:
@@ -558,6 +622,11 @@ Configure everything, with a confirmation prompt:
 Configure only the IIS W3C logging, without a prompt:
 ```
 ./WELA.ps1 configure-iis -Control W3cLogging -Auto
+```
+
+Configure only the recommended logging for investigations, with a confirmation prompt:
+```
+./WELA.ps1 configure-iis -Control DfirLogging
 ```
 
 ## update-rules

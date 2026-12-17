@@ -51,7 +51,10 @@ function Reset {
         Mode = 'Site'
         Central = [ordered]@{ enabled = 'false'; logExtFileFlags = 'Date,Time' }
         Defaults = [ordered]@{ logFormat = 'W3C'; enabled = 'true'; logTargetW3C = 'ETW'; logExtFileFlags = 'Date, Time, Cookie, ClientIP, UriStem, HttpStatus' }
-        Sites = @([ordered]@{ Name = 'Default Web Site'; Explicit = [ordered]@{} }, [ordered]@{ Name = 'Legacy'; Explicit = [ordered]@{ logExtFileFlags = 'Date,Time' } })
+        # IIS 8.5 and later: custom fields in the site defaults; a site lists its own entries or inherits these.
+        CustomSupported = $true
+        DefaultsCustom = @()
+        Sites = @([ordered]@{ Name = 'Default Web Site'; Explicit = [ordered]@{}; Custom = $null }, [ordered]@{ Name = 'Legacy'; Explicit = [ordered]@{ logExtFileFlags = 'Date,Time' }; Custom = $null })
         Module = @{ Global = $true; Server = $true; DisabledApps = @() }
         Server = [ordered]@{ dontLog = 'false'; selectiveLogging = 'LogError' }
         Apps = [ordered]@{ 'Default Web Site/' = [ordered]@{}; 'Legacy/' = [ordered]@{ selectiveLogging = 'LogSuccessful' } }
@@ -70,6 +73,14 @@ function Reset {
     $script:failRead = $false
     $script:response = 'Y'
     $script:onPrompt = $null
+    # Both IIS channels as IIS 10 registers them: disabled, 1 MB.
+    $script:eventLogs = @{
+        'Microsoft-IIS-Logging/Logs' = @{ Exists = $true; Enabled = $false; MaxSize = 1052672 }
+        'Microsoft-IIS-Configuration/Operational' = @{ Exists = $true; Enabled = $false; MaxSize = 1052672 }
+    }
+    $script:eventLogFails = $false
+    $script:failLogWrite = $null
+    $script:failLogReply = $null
 }
 
 # --- Mocks (defined after loading, so they replace the real functions) ------------------------
@@ -178,6 +189,33 @@ function Invoke-WelaIisAuditpol {
     if ($script:onAuditpol) { & $script:onAuditpol }
 }
 function Attr($Map) { (@($Map.Keys | ForEach-Object { "$_=""$($Map[$_])""" }) -join ' ') }
+function CustomXml($Fields) {
+    if (-not $script:iis.CustomSupported) { return '' }
+    '<customFields maxCustomFieldLength="4096">' + (@($Fields | Where-Object { $_ } | ForEach-Object { "<add logFieldName=""$($_.logFieldName)"" sourceName=""$($_.sourceName)"" sourceType=""$($_.sourceType)"" />" }) -join '') + '</customFields>'
+}
+# appcmd lists a site's own custom fields, or the site defaults' entries when it has none.
+function EffectiveCustom($Site) { if ($null -ne $Site.Custom) { $Site.Custom } else { $script:iis.DefaultsCustom } }
+function Field([string]$Name, [string]$Source = $Name, [string]$Type = 'RequestHeader') { [ordered]@{ logFieldName = $Name; sourceName = $Source; sourceType = $Type } }
+function Read-WelaIisEventLog {
+    param([string]$Name)
+    if ($script:eventLogFails) { throw 'Access is denied.' }
+    Assert ($script:eventLogs.ContainsKey($Name)) "Only the managed IIS event logs are read: $Name"
+    $log = $script:eventLogs[$Name]
+    [pscustomobject]@{ Name = $Name; Exists = [bool]$log.Exists; Enabled = [bool]$log.Enabled; MaxSize = [long]$log.MaxSize }
+}
+function Invoke-WelaIisWevtutil {
+    param([string[]]$Arguments)
+    Assert ($Arguments.Count -in @(3,4) -and $Arguments[0] -ceq 'sl' -and $script:eventLogs.ContainsKey($Arguments[1])) "Only wevtutil sl on the managed IIS event logs: $($Arguments -join ' ')"
+    $script:writes.Add("wevtutil:$($Arguments -join ' ')")
+    if ($script:failLogWrite -eq $Arguments[1]) { throw 'The channel update failed.' }
+    $log = $script:eventLogs[$Arguments[1]]
+    foreach ($option in $Arguments[2..($Arguments.Count - 1)]) {
+        if ($option -cmatch '^/e:(true|false)$') { $log.Enabled = $Matches[1] -eq 'true' }
+        elseif ($option -cmatch '^/ms:([0-9]+)$') { $log.MaxSize = [long]$Matches[1] }
+        else { throw "Unexpected wevtutil option $option" }
+    }
+    if ($script:failLogReply -eq $Arguments[1]) { throw 'The channel changed but the command reported failure.' }
+}
 function Effective($App) {
     $e = [ordered]@{}
     foreach ($k in $script:iis.Server.Keys) { $e[$k] = $script:iis.Server[$k] }
@@ -190,8 +228,8 @@ function Invoke-WelaIisAppcmd {
     $a = $Arguments -join ' '
     if ($Arguments[0] -eq 'list') {
         if ($a -like '*system.applicationHost/log*') { return "noise`n<appcmd><CONFIG><system.applicationHost-log centralLogFileMode=""$($script:iis.Mode)""><centralW3CLogFile $(Attr $script:iis.Central) /></system.applicationHost-log></CONFIG></appcmd>" }
-        if ($a -like '*applicationHost/sites*/config:*') { return "<appcmd><CONFIG><system.applicationHost-sites><site name=""x"" id=""9""><logFile logFormat=""IIS"" /></site><siteDefaults><logFile $(Attr $script:iis.Defaults) /></siteDefaults></system.applicationHost-sites></CONFIG></appcmd>" }
-        if ($a -like '*applicationHost/sites*') { return '<appcmd><CONFIG><system.applicationHost-sites>' + (@($script:iis.Sites | ForEach-Object { "<site name=""$($_.Name)"">" + $(if ($_.Explicit.Count) { "<logFile $(Attr $_.Explicit) />" }) + '</site>' }) -join '') + '<siteDefaults><logFile logFormat="W3C" /></siteDefaults></system.applicationHost-sites></CONFIG></appcmd>' }
+        if ($a -like '*applicationHost/sites*/config:*') { return "<appcmd><CONFIG><system.applicationHost-sites><site name=""x"" id=""9""><logFile logFormat=""IIS"" /></site><siteDefaults><logFile $(Attr $script:iis.Defaults)>$(CustomXml $script:iis.DefaultsCustom)</logFile></siteDefaults></system.applicationHost-sites></CONFIG></appcmd>" }
+        if ($a -like '*applicationHost/sites*') { return '<appcmd><CONFIG><system.applicationHost-sites>' + (@($script:iis.Sites | ForEach-Object { "<site name=""$($_.Name)""><logFile $(Attr $_.Explicit)>$(CustomXml (EffectiveCustom $_))</logFile></site>" }) -join '') + '<siteDefaults><logFile logFormat="W3C" /></siteDefaults></system.applicationHost-sites></CONFIG></appcmd>' }
         if ($a -like '*system.webServer/globalModules*') { return '<appcmd><CONFIG><system.webServer-globalModules><add name="UriCacheModule" image="x" />' + $(if ($script:iis.Module.Global) { '<add name="HttpLoggingModule" image="%windir%\System32\inetsrv\loghttp.dll" />' }) + '</system.webServer-globalModules></CONFIG></appcmd>' }
         if ($a -like '*system.webServer/modules*') {
             $enabled = $script:iis.Module.Server -and $script:iis.Module.DisabledApps -notcontains $Arguments[2]
@@ -221,9 +259,28 @@ function Invoke-WelaIisAppcmd {
     $script:writes.Add("appcmd:$a")
     if ($script:ignoreSet) { return }
     $values = @($Arguments | Where-Object { $_ -like '/*:*' -and $_ -ne '/commit:apphost' } | ForEach-Object { $i = $_.IndexOf(':'); [pscustomobject]@{ Name = $_.Substring(1, $i - 1); Value = $_.Substring($i + 1) } })
-    if ($a -like '*system.applicationHost/sites*') { foreach ($v in $values) { Assert ($v.Name -like 'siteDefaults.logFile.*') 'siteDefaults only.'; $script:iis.Defaults[$v.Name.Substring(21)] = $v.Value } }
-    elseif ($Arguments[1] -eq 'site') { $site = @($script:iis.Sites | Where-Object { $_.Name -ceq $Arguments[2] }); Assert ($site.Count -eq 1) 'Known site.'; foreach ($v in $values) { $site[0].Explicit[$v.Name.Substring(8)] = $v.Value } }
-    elseif ($a -like '*system.applicationHost/log*') { foreach ($v in $values) { $script:iis.Central[$v.Name.Substring(18)] = $v.Value } }
+    # Collection adds, as appcmd parses them. Central W3C logs have no customFields element.
+    $adds = @(foreach ($add in @($Arguments | Where-Object { $_ -like '/+*' })) {
+        if ($add -cnotmatch "^/\+(?<prefix>.*)customFields\.\[logFieldName='(?<n>[^']+)',sourceName='(?<s>[^']+)',sourceType='(?<t>[^']+)'\]$") { throw "Unexpected add: $add" }
+        if (-not $script:iis.CustomSupported -or $Matches.prefix -notin @('siteDefaults.logFile.', 'logFile.')) { throw "ERROR ( message:Unknown attribute ""$($add.Substring(2))"". )" }
+        [pscustomobject]@{ Prefix = $Matches.prefix; Entry = (Field $Matches.n $Matches.s $Matches.t) }
+    })
+    $addTo = {
+        param($Existing, $Entry)
+        if (@($Existing | Where-Object { $_ -and $_.logFieldName -ieq $Entry.logFieldName }).Count) { throw "ERROR ( message:Cannot add duplicate collection entry of type 'add' with unique key attribute 'logFieldName' set to '$($Entry.logFieldName)'. )" }
+        , (@($Existing | Where-Object { $_ }) + $Entry)
+    }
+    if ($a -like '*system.applicationHost/sites*') {
+        foreach ($v in $values) { Assert ($v.Name -like 'siteDefaults.logFile.*') 'siteDefaults only.'; $script:iis.Defaults[$v.Name.Substring(21)] = $v.Value }
+        foreach ($add in $adds) { Assert ($add.Prefix -ceq 'siteDefaults.logFile.') 'siteDefaults custom fields only.'; $script:iis.DefaultsCustom = & $addTo $script:iis.DefaultsCustom $add.Entry }
+    }
+    elseif ($Arguments[1] -eq 'site') {
+        $site = @($script:iis.Sites | Where-Object { $_.Name -ceq $Arguments[2] }); Assert ($site.Count -eq 1) 'Known site.'
+        foreach ($v in $values) { $site[0].Explicit[$v.Name.Substring(8)] = $v.Value }
+        # Like IIS, the first add to a site that inherits starts its own list without the inherited entries.
+        foreach ($add in $adds) { Assert ($add.Prefix -ceq 'logFile.') 'Site custom fields only.'; $site[0].Custom = & $addTo $site[0].Custom $add.Entry }
+    }
+    elseif ($a -like '*system.applicationHost/log*') { Assert (-not $adds.Count) 'No central custom fields.'; foreach ($v in $values) { $script:iis.Central[$v.Name.Substring(18)] = $v.Value } }
     elseif ($a -like '*httpLogging*') { $m = if ($Arguments[2] -like '-section:*') { $script:iis.Server } else { $script:iis.Apps[$Arguments[2]] }; foreach ($v in $values) { $m[$v.Name] = $v.Value } }
     else { throw "Unexpected set: $a" }
 }
@@ -709,6 +766,250 @@ $script:profiles = @([pscustomobject]@{ Sid = $profileSid; Loaded = $true })
 $script:onPrompt = { $script:pools = @((Pool 'Shop' -Load $false)) }
 $r = Configure -Prompt
 Assert ($r.Errors -eq 1 -and $script:writes.Count -eq 0 -and (Printed 'Cannot confirm the planned IIS profile target')) 'A stale profile selection is rejected before policy, IIS or SACL changes.'
+
+# --- Recommended DFIR logging (DfirLogging) ---------------------------------------------------
+$dfirFields = 'BytesSent,BytesRecv,Host,ServerIP,ServerPort,Referer,ProtocolVersion,ComputerName'
+$xffAdd = "/+siteDefaults.logFile.customFields.[logFieldName='X-Forwarded-For',sourceName='X-Forwarded-For',sourceType='RequestHeader']"
+$iisLogs = 'Microsoft-IIS-Logging/Logs'
+$configLog = 'Microsoft-IIS-Configuration/Operational'
+function DfirScope($Report, $Id) { @($Report.Plan.Dfir.Scopes | Where-Object { $_.Id -ceq $Id })[0] }
+function SectionIndex([string]$Text) { $script:out.IndexOf($Text) }
+
+Reset
+$script:iis.DefaultsCustom = @((Field 'X-Request-Id'))
+$a = Invoke-WelaIisAuditing -Action Audit
+Assert ($a.Errors -eq 0 -and $a.Plan.Dfir.Status -ceq 'Read' -and $script:writes.Count -eq 0) 'Missing recommended settings are findings, not errors, and Audit writes nothing.'
+Assert (((DfirScope $a 'Site defaults').Missing -join ',') -ceq "$dfirFields,X-Forwarded-For (custom field)") 'The site defaults lack every recommended field and the X-Forwarded-For custom field; ETW is already a target.'
+Assert ((DfirScope $a "Site 'Default Web Site'").Status -ceq 'FollowsSiteDefaults' -and (DfirScope $a "Site 'Legacy'").Status -ceq 'ChangeRequired' -and (DfirScope $a "Site 'Legacy'").Diagnostic -notmatch 'X-Forwarded-For') 'A site with its own field list needs its own fields, but inherits the custom fields.'
+Assert ((DfirScope $a "Event log $iisLogs").Status -ceq 'ChangeRequired' -and ((DfirScope $a "Event log $configLog").Missing -join ', ') -ceq 'enabled, maximum size 128 MB or more') 'Both IIS event logs are reported as disabled and too small.'
+Assert (-not @($a.Rules | Where-Object { ($_.Missing -join ' ') -match 'BytesSent|ComputerName|X-Forwarded-For|IIS-Logging' }).Count -and -not @($a.Plan.W3c.Scopes | Where-Object { ($_.Missing -join ' ') -match 'BytesSent|X-Forwarded-For' }).Count) 'The recommended settings never appear in the rule prerequisites or the W3C scopes.'
+$rules = SectionIndex 'Detection rules:'; $dfir = SectionIndex 'Recommended logging for investigations (DFIR):'
+Assert ($rules -ge 0 -and $dfir -gt $rules -and (Printed '^\s+\[MISSING\] Site defaults: BytesSent, BytesRecv, Host, ServerIP, ServerPort, Referer, ProtocolVersion, ComputerName, X-Forwarded-For \(custom field\)$') -and (Printed '^\s+\[MISSING\] Site ''Default Web Site'': recheck X-Forwarded-For') -and (Printed "^\s+\[MISSING\] Event log $iisLogs\: enabled, maximum size 128 MB or more \(now disabled, maximum size 1 MB\)")) 'Audit prints the recommendations in their own section after the detection rules.'
+
+# Only DfirLogging: the Kumade fields and request logging stay as they are.
+$r = Configure -Control DfirLogging
+Assert ($r.Errors -eq 0 -and -not $r.Aborted) "DfirLogging alone succeeds: $($script:out -join ' | ')"
+Assert ($script:iis.Defaults.logExtFileFlags -ceq "Date,Time,Cookie,ClientIP,UriStem,HttpStatus,$dfirFields" -and $script:iis.Defaults.logTargetW3C -ceq 'ETW') 'Recommended fields are appended, Cookie and the field order are kept, and no Kumade field or File target is added.'
+Assert (((@($script:iis.DefaultsCustom) | ForEach-Object { "$($_.logFieldName)=$($_.sourceType):$($_.sourceName)" }) -join ',') -ceq 'X-Request-Id=RequestHeader:X-Request-Id,X-Forwarded-For=RequestHeader:X-Forwarded-For') 'X-Forwarded-For is added as a request header custom field after the existing one.'
+Assert ($script:iis.Sites[1].Explicit.logExtFileFlags -ceq "Date,Time,$dfirFields" -and $null -eq $script:iis.Sites[1].Custom -and $null -eq $script:iis.Sites[0].Custom -and -not $script:iis.Sites[0].Explicit.Count) 'Sites that inherit custom fields or fields keep inheriting them.'
+Assert ($script:iis.Server.selectiveLogging -ceq 'LogError' -and $script:masks[$fs] -eq 2) 'Unselected groups are not changed.'
+Assert ($script:writes -contains "appcmd:set config -section:system.applicationHost/sites /siteDefaults.logFile.logExtFileFlags:Date,Time,Cookie,ClientIP,UriStem,HttpStatus,$dfirFields $xffAdd /commit:apphost") 'Fields and the custom field are written in one appcmd call with the documented syntax.'
+foreach ($name in @($iisLogs, $configLog)) {
+    Assert ($script:eventLogs[$name].Enabled -and $script:eventLogs[$name].MaxSize -eq 128MB) "$name is enabled with 128 MB."
+    Assert ((@($script:writes | Where-Object { $_ -like "wevtutil:sl $name *" }) -join ',') -ceq "wevtutil:sl $name /ms:$(128MB) /e:true") "$name is resized and enabled with one channel update."
+}
+Assert ($script:backups -eq 1 -and $script:writes[0] -eq 'backup') 'IIS is backed up before the first change.'
+$saved = ConvertFrom-Json -InputObject $script:storage["$($r.BackupId).before"]
+$logItem = @($saved.Items | Where-Object Key -ceq "EventLog:$iisLogs")
+Assert ($logItem.Count -eq 1 -and $logItem[0].Group -ceq 'DfirLogging' -and $logItem[0].Before -ceq 'Enabled=False;MaxSize=1052672' -and $logItem[0].After -ceq "Enabled=True;MaxSize=$(128MB)" -and @($saved.Items | Where-Object Key -ceq 'IIS').Count -eq 1) 'The backup records the IIS snapshot and the exact event log settings.'
+Assert ((Printed 'X-Forwarded-For\), referring pages') -and -not (Printed 'Security log volume')) 'DfirLogging warns about the personal data it adds.'
+Assert ((Printed '^Recommended logging for investigations \(DFIR\) after the changes:') -and -not @($r.Plan.Dfir.Scopes).Where({ $_.Status -eq 'Unknown' }).Count) 'The result shows the recommended settings after the changes.'
+$after = Get-WelaIisAuditPlan
+Assert (Test-WelaIisControlComplete $after 'DfirLogging') 'Final verification accepts the recommended settings.'
+Assert ((Rule $after.Rules 'kumade-sigma-scan-nemesiis').State -ceq 'Missing') 'DfirLogging does not claim to prepare the Kumade rules.'
+
+$before = $script:writes.Count
+$script:out.Clear()
+$again = Configure -Control DfirLogging -Prompt
+Assert ($again.Errors -eq 0 -and $script:writes.Count -eq $before -and (Printed 'Nothing to change') -and -not (Printed '^PROMPT')) 'A second DfirLogging run changes nothing and does not prompt.'
+
+# Only DfirLogging changed IIS. Selecting W3cLogging must never restore its backup.
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Control W3cLogging -Auto) -and $script:writes.Count -eq $before -and (Printed 'no attempted changes')) 'W3cLogging cannot revert a DFIR-only configuration.'
+Assert (Restore-WelaIisBackup $r.BackupId -Control DfirLogging -Auto) "Restore DfirLogging: $($script:out -join ' | ')"
+Assert ($script:writes -contains 'restore' -and -not $script:eventLogs[$iisLogs].Enabled -and $script:eventLogs[$iisLogs].MaxSize -eq 1052672 -and -not $script:eventLogs[$configLog].Enabled) 'Selecting DfirLogging restores the IIS snapshot and the original event log settings.'
+Assert ($script:writes -contains "wevtutil:sl $iisLogs /ms:1052672 /e:false" -and (Printed 'DfirLogging / IIS')) 'Restore disables and resizes the log together and names the control that changed IIS.'
+$before = $script:writes.Count
+Assert ((Restore-WelaIisBackup $r.BackupId -Control DfirLogging -Auto) -and $script:writes.Count -eq $before) 'A repeat restore is a no-op.'
+
+# A W3C-only backup, including a receipt written before DfirLogging existed.
+Reset
+$r = Configure -Control W3cLogging
+$before = $script:writes.Count
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Control DfirLogging -Auto) -and $script:writes.Count -eq $before) 'DfirLogging cannot restore an unrelated AppCmd snapshot.'
+$receipt = Read-WelaIisBackupFile $r.BackupId after
+$receipt.PSObject.Properties.Remove('IisControls')
+$script:storage["$($r.BackupId).after"] = ConvertTo-Json -InputObject $receipt -Compress -Depth 8
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Control DfirLogging -Auto) -and $script:writes.Count -eq $before) 'An older receipt cannot authorize a DFIR-only restore of IIS.'
+Assert ((Restore-WelaIisBackup $r.BackupId -Control W3cLogging -Auto) -and $script:iis.Server.selectiveLogging -eq 'LogError') 'Older IIS backups are still restorable with W3cLogging.'
+
+# Both selected, but the new DFIR work is confined to the Windows channels.
+Reset
+$null = Configure -Control DfirLogging
+foreach ($log in $script:eventLogs.Values) { $log.Enabled = $false; $log.MaxSize = 1052672 }
+$r = Configure -Control W3cLogging,DfirLogging
+$receipt = Read-WelaIisBackupFile $r.BackupId after
+Assert ($r.Errors -eq 0 -and ($receipt.IisControls -join ',') -ceq 'W3cLogging' -and $script:iis.Server.selectiveLogging -ceq 'LogAll') 'Only the control that actually changed IIS owns the AppCmd restore.'
+Assert ((Restore-WelaIisBackup $r.BackupId -Control DfirLogging -Auto) -and -not $script:eventLogs[$iisLogs].Enabled -and $script:eventLogs[$configLog].MaxSize -eq 1052672) 'The DFIR event logs are restored.'
+Assert ($script:writes -notcontains 'restore' -and $script:iis.Server.selectiveLogging -ceq 'LogAll') 'An event-log-only restore leaves IIS running and preserves W3cLogging.'
+Assert ((Restore-WelaIisBackup $r.BackupId -Control W3cLogging -Auto) -and $script:iis.Server.selectiveLogging -ceq 'LogError') 'The W3C settings can still be restored separately.'
+
+# The two channel properties move together. A failed command may leave the old
+# state or report an error after the write. Both cases must permit rollback.
+foreach ($committed in @($false, $true)) {
+    Reset
+    if ($committed) { $script:failLogReply = $iisLogs } else { $script:failLogWrite = $iisLogs }
+    $r = Invoke-WelaIisAuditing -Action Configure -Auto
+    Assert ($r.Errors -eq 1 -and $script:eventLogs[$iisLogs].Enabled -eq $committed -and $script:eventLogs[$configLog].Enabled) 'A failed channel update is reported and the other channel is configured.'
+    $script:failLogWrite = $script:failLogReply = $null
+    Assert ((Restore-WelaIisBackup $r.BackupId -Auto) -and $script:eventLogs[$iisLogs].MaxSize -eq 1052672 -and -not $script:eventLogs[$configLog].Enabled -and $script:masks[$reg] -eq 0) 'A full rollback survives a failed channel update.'
+
+    Reset
+    $r = Configure -Control DfirLogging
+    if ($committed) { $script:failLogReply = $iisLogs } else { $script:failLogWrite = $iisLogs }
+    Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto)) 'A failed restore reports the error.'
+    $script:failLogWrite = $script:failLogReply = $null
+    Assert ((Restore-WelaIisBackup $r.BackupId -Auto) -and -not $script:eventLogs[$iisLogs].Enabled -and $script:eventLogs[$iisLogs].MaxSize -eq 1052672) 'A retry finishes restoring the original event log settings.'
+    Assert (@($script:writes | Where-Object { $_ -eq 'restore' }).Count -eq 1) 'Retry does not restart IIS a second time.'
+}
+
+Reset
+$r = Configure -Control DfirLogging
+$script:eventLogs[$iisLogs].Enabled = $false
+$before = $script:writes.Count
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes.Count -eq $before) 'An administrator disabling a log is not mistaken for an intermediate WELA state.'
+$refused = $false
+try { Set-WelaIisEventLogText $iisLogs 'Enabled=False;MaxSize=1052672' "Enabled=True;MaxSize=$(128MB)" } catch { $refused = $_ -match 'changed before the write' }
+Assert ($refused -and $script:writes.Count -eq $before) 'A concurrent change between preflight and write is not overwritten.'
+
+Reset
+$r = Configure -Control AuditPolicy,DfirLogging
+Assert ((Restore-WelaIisBackup $r.BackupId -Control AuditPolicy,Sacl -Auto) -and $script:writes -notcontains 'restore' -and $script:eventLogs[$iisLogs].Enabled -and $script:masks[$reg] -eq 0) 'A Windows auditing restore leaves IIS and the IIS event logs alone.'
+$script:eventLogs[$configLog].MaxSize = 64MB
+$before = $script:writes.Count
+Assert (-not (Restore-WelaIisBackup $r.BackupId -Auto) -and $script:writes.Count -eq $before -and (Printed 'post-change state')) 'A later event log change blocks the whole restore before any write.'
+
+# Every group together: the Kumade fields come first, the recommended fields after them.
+Reset
+$script:iis.Defaults.logTargetW3C = 'File'
+$script:eventLogs[$configLog] = @{ Exists = $true; Enabled = $false; MaxSize = 256MB }
+$script:eventLogs[$iisLogs] = @{ Exists = $true; Enabled = $true; MaxSize = 1052672 }
+$script:iis.Sites[0].Custom = @((Field 'X-Test'))
+$a = Invoke-WelaIisAuditing -Action Audit
+Assert ((DfirScope $a "Site 'Default Web Site'").Status -ceq 'ChangeRequired' -and ((DfirScope $a "Site 'Default Web Site'").Missing -join ',') -ceq "$dfirFields,X-Forwarded-For (custom field),logTargetW3C includes ETW") 'A site with its own custom fields needs X-Forwarded-For itself.'
+Assert (((DfirScope $a "Event log $configLog").Missing -join ',') -ceq 'enabled' -and ((DfirScope $a "Event log $iisLogs").Missing -join ',') -ceq 'maximum size 128 MB or more') 'Each event log reports only what it lacks.'
+$allControls = @('AuditPolicy', 'Sacl', 'W3cLogging', 'DfirLogging')
+$r = Configure -Control $allControls
+Assert ($r.Errors -eq 0 -and @($r.Rules | Where-Object State -ne 'Ready').Count -eq 0) "Configuring every group succeeds: $($script:out -join ' | ')"
+Assert ((Printed "^  - Event log $iisLogs\: raise the maximum size to 128 MB \(now enabled, maximum size 1 MB\)$") -and (Printed "^  - Event log $configLog\: enable \(now disabled, maximum size 256 MB\)$")) 'The plan names only the event log changes that are needed.'
+Assert ($script:iis.Defaults.logExtFileFlags -ceq "Date,Time,Cookie,ClientIP,UriStem,HttpStatus,UriQuery,HttpSubStatus,Win32Status,Method,UserName,UserAgent,TimeTaken,$dfirFields" -and $script:iis.Defaults.logTargetW3C -ceq 'File,ETW') 'Both field sets are merged and File keeps its place before ETW.'
+Assert ((@($script:iis.Sites[0].Custom) | ForEach-Object logFieldName) -join ',' -ceq 'X-Test,X-Forwarded-For' -and $null -eq $script:iis.Sites[1].Custom) 'X-Forwarded-For is added to the site with its own list, which keeps its field; the inheriting site is left alone.'
+Assert ($script:eventLogs[$configLog].MaxSize -eq 256MB -and $script:eventLogs[$configLog].Enabled -and $script:writes -notcontains "wevtutil:sl $configLog /ms:$(128MB)" -and $script:writes -notcontains "wevtutil:sl $iisLogs /e:true") 'A larger log is never shrunk, and an enabled log is only resized.'
+Assert ($script:backups -eq 1 -and @($r.Results | Where-Object { $_.Id -ceq 'Site defaults (recommended fields)' -and $_.Status -eq 'Applied' }).Count -eq 1 -and (Row $r 'Site defaults').Status -eq 'Applied') 'One AppCmd backup covers both W3C groups, which report separate results.'
+Assert (((Read-WelaIisBackupFile $r.BackupId after).IisControls -join ',') -ceq 'W3cLogging,DfirLogging') 'Both actual IIS writers are recorded once.'
+Assert (Test-WelaIisControlComplete (Get-WelaIisAuditPlan) 'DfirLogging') 'Everything recommended is in place.'
+$before = $script:writes.Count
+$again = Configure -Control $allControls
+Assert ($again.Errors -eq 0 -and $script:writes.Count -eq $before) 'The full configuration is idempotent.'
+Assert ((Restore-WelaIisBackup $r.BackupId -Auto) -and -not $script:eventLogs[$configLog].Enabled -and $script:eventLogs[$configLog].MaxSize -eq 256MB -and $script:eventLogs[$iisLogs].Enabled -and $script:eventLogs[$iisLogs].MaxSize -eq 1052672) 'A full restore returns each event log to its exact original state.'
+
+# The plan lists the recommended changes before confirmation, and declining changes nothing.
+Reset
+$script:response = 'n'
+$script:iis.Sites[0].Custom = @((Field 'X-Test'))
+$r = Configure -Prompt -Control DfirLogging
+Assert ($r.Aborted -and $script:writes.Count -eq 0 -and -not $script:storage.Count) 'Declining DfirLogging changes nothing and creates no backup.'
+Assert ((Printed "^  - IIS Site 'Default Web Site': add X-Forwarded-For \(custom field\) to its own settings") -and (Printed "^  - IIS Site 'Legacy': add $($dfirFields.Replace(',', ', ')) to its own settings")) 'For a site, the plan lists only what is written to the site itself.'
+Assert ((Printed "^  - IIS Site defaults: add BytesSent, .*X-Forwarded-For \(custom field\) \(other log fields and custom fields are kept\)") -and (Printed "^  - Event log $iisLogs\: enable, raise the maximum size to 128 MB \(now disabled, maximum size 1 MB\)$") -and $script:out.IndexOf('PROMPT: Apply changes? (Y/n)') -gt (SectionIndex 'Planned changes:')) 'The plan names each recommended change before the prompt.'
+
+Reset
+$script:onPrompt = { $script:eventLogs[$iisLogs].Enabled = $true }
+$r = Configure -Prompt -Control DfirLogging
+Assert ($r.Errors -eq 1 -and $script:writes.Count -eq 0 -and (Row $r 'Backup').Detail -match 'changed during confirmation') 'An event log changed during confirmation stops all changes.'
+
+# Unsupported settings are reported, not errors.
+Reset
+$script:iis.CustomSupported = $false
+$script:iis.Defaults.Remove('logTargetW3C')
+$a = Invoke-WelaIisAuditing -Action Audit
+$old = DfirScope $a 'X-Forwarded-For (custom field) and logTargetW3C=ETW'
+Assert ($a.Errors -eq 0 -and $old.Status -ceq 'Unsupported' -and (Printed '\[UNSUPPORTED\] X-Forwarded-For \(custom field\) and logTargetW3C=ETW: IIS 8.5 or later is required.') -and ((DfirScope $a 'Site defaults').Missing -join ',') -ceq $dfirFields) 'IIS 8.0 reports the custom field and ETW target as unsupported and still lists the fields.'
+$r = Configure -Control DfirLogging
+Assert ($r.Errors -eq 0 -and $script:iis.Defaults.logExtFileFlags -like "*,$dfirFields" -and -not @($script:writes | Where-Object { $_ -like '*customFields*' -or $_ -like '*logTargetW3C*' }).Count) 'IIS 8.0 gets the fields only.'
+Assert (-not (Printed '^\[UNSUPPORTED\]|^\[ERROR\]')) 'Configure does not repeat unsupported settings as results.'
+
+Reset
+$script:iis.Mode = 'CentralW3C'
+$script:iis.Central.logExtFileFlags = 'Date,Time,ServerIP'
+$a = Invoke-WelaIisAuditing -Action Audit
+Assert ((DfirScope $a 'X-Forwarded-For and the ETW copy').Status -ceq 'Unsupported' -and ((DfirScope $a 'Central W3C log').Missing -join ',') -ceq 'BytesSent,BytesRecv,Host,ServerPort,Referer,ProtocolVersion,ComputerName' -and -not (DfirScope $a 'Site defaults')) 'Central W3C logs get the fields, and the custom field and ETW copy are unsupported.'
+$r = Configure -Control DfirLogging
+Assert ($r.Errors -eq 0 -and $script:iis.Central.logExtFileFlags -ceq 'Date,Time,ServerIP,BytesSent,BytesRecv,Host,ServerPort,Referer,ProtocolVersion,ComputerName' -and -not @($script:writes | Where-Object { $_ -like '*customFields*' -or $_ -like '*siteDefaults*' -or $_ -like '*logTargetW3C*' }).Count) 'Central W3C logging gets only the missing fields, without duplicates.'
+
+Reset
+$script:iis.Mode = 'CentralBinary'
+$a = Invoke-WelaIisAuditing -Action Audit
+Assert ((DfirScope $a 'Recommended W3C settings').Status -ceq 'Unsupported' -and $a.Plan.Dfir.Status -ceq 'Read') 'Central binary logging makes the W3C recommendations unsupported, not unknown.'
+
+Reset
+$script:eventLogs[$iisLogs].Exists = $false
+$a = Invoke-WelaIisAuditing -Action Audit
+Assert ($a.Errors -eq 0 -and (DfirScope $a "Event log $iisLogs").Status -ceq 'Unsupported' -and (Printed "\[UNSUPPORTED\] Event log $iisLogs\: This event log is not registered")) 'An unregistered channel is unsupported.'
+$r = Configure -Control DfirLogging
+Assert ($r.Errors -eq 0 -and -not @($script:writes | Where-Object { $_ -like "wevtutil:sl $iisLogs*" }).Count -and $script:eventLogs[$configLog].Enabled) 'An unregistered channel is skipped and the other log is configured.'
+
+Reset
+$script:eventLogFails = $true
+$a = Invoke-WelaIisAuditing -Action Audit
+Assert ($a.Errors -eq 1 -and $a.Plan.Dfir.Status -ceq 'Unknown' -and (Printed "\[UNKNOWN\] Event log $configLog\: The event log settings could not be read: Access is denied")) 'An unreadable event log fails Audit.'
+$r = Configure -Control DfirLogging
+Assert ($r.Errors -eq 2 -and $script:iis.Defaults.logExtFileFlags -like "*,$dfirFields" -and -not @($script:writes | Where-Object { $_ -like 'wevtutil:*' }).Count) 'Unreadable event logs are errors, and the IIS settings are still applied.'
+
+# X-Forwarded-For: an equivalent source counts, a different source under the name is left alone.
+Reset
+$script:iis.DefaultsCustom = @((Field 'ClientAddress' 'HTTP_X_FORWARDED_FOR' 'ServerVariable'))
+$a = Invoke-WelaIisAuditing -Action Audit
+Assert (((DfirScope $a 'Site defaults').Missing -join ',') -notmatch 'X-Forwarded-For') 'The HTTP_X_FORWARDED_FOR server variable under any name already logs the header.'
+Reset
+$script:iis.DefaultsCustom = @((Field 'X-Forwarded-For' 'REMOTE_ADDR' 'ServerVariable'))
+$a = Invoke-WelaIisAuditing -Action Audit
+$c = DfirScope $a 'X-Forwarded-For in Site defaults'
+Assert ($a.Errors -eq 1 -and $c.Status -ceq 'Blocked' -and $c.Diagnostic -match "ServerVariable 'REMOTE_ADDR'" -and (Printed '\[BLOCKED\] X-Forwarded-For in Site defaults')) 'A custom field named X-Forwarded-For with another source is blocked.'
+$r = Configure -Control DfirLogging
+Assert ($r.Errors -eq 1 -and (Row $r 'X-Forwarded-For in Site defaults').Status -ceq 'Blocked' -and @($script:iis.DefaultsCustom).Count -eq 1 -and $script:iis.Defaults.logExtFileFlags -like "*,$dfirFields") 'WELA keeps the conflicting custom field and still adds the fields.'
+foreach ($aliasFirst in @($false, $true)) {
+    Reset
+    $fields = @((Field 'X-Forwarded-For' 'REMOTE_ADDR' 'ServerVariable'), (Field 'X-Client-Address' 'X-Forwarded-For'))
+    if ($aliasFirst) { [array]::Reverse($fields) }
+    $script:iis.DefaultsCustom = $fields
+    $a = Invoke-WelaIisAuditing -Action Audit
+    Assert ($a.Errors -eq 1 -and (DfirScope $a 'X-Forwarded-For in Site defaults').Status -ceq 'Blocked') 'An alias cannot hide a conflicting X-Forwarded-For column in either order.'
+    $r = Configure -Control DfirLogging
+    Assert ($r.Errors -eq 1 -and $script:iis.DefaultsCustom.Count -eq 2 -and -not @($script:writes | Where-Object { $_ -like '*customFields*' }).Count) 'Configure preserves both the alias and conflicting field.'
+}
+Reset
+$script:iis.Sites[0].Custom = @((Field 'IP' 'HTTP_X_FORWARDED_FOR' 'ServerVariable'), (Field 'x-forwarded-for' 'X-Real-IP'))
+$r = Configure -Control DfirLogging
+Assert ($r.Errors -eq 1 -and (Row $r "X-Forwarded-For in Site 'Default Web Site'").Status -ceq 'Blocked') 'A server-variable alias cannot mask a site-local conflict.'
+Assert ((Get-WelaIisXffState @((Field 'X-Forwarded-For' 'HTTP_X_FORWARDED_FOR' 'ServerVariable'))) -ceq 'Present') 'The canonical name can hold the correct server variable.'
+
+# An identical local list only becomes visible after the defaults change.
+Reset
+$script:iis.DefaultsCustom = @((Field 'X-Test'))
+$script:iis.Sites[0].Custom = @((Field 'X-Test'))
+$r = Configure -Control DfirLogging -Prompt
+Assert ($r.Errors -eq 0 -and ((@($script:iis.Sites[0].Custom) | ForEach-Object logFieldName) -join ',') -ceq 'X-Test,X-Forwarded-For') 'One run updates a matching independent list without replacing its fields.'
+Assert ((Printed 'Recheck 2 site\(s\)') -and $null -eq $script:iis.Sites[1].Custom -and $script:backups -eq 1) 'The plan explains the conditional checks. Inherited settings stay inherited.'
+$before = $script:writes.Count
+$r = Configure -Control DfirLogging
+Assert ($r.Errors -eq 0 -and $script:writes.Count -eq $before) 'A second run needs no writes or new backup.'
+
+# Helpers.
+Assert ((Get-WelaIisXffState @()) -ceq 'Missing' -and (Get-WelaIisXffState @([pscustomobject]@{ logFieldName = 'xff'; sourceName = 'x-forwarded-for'; sourceType = 'RequestHeader' })) -ceq 'Present') 'The request header matches without regard to case.'
+Assert ((Get-WelaIisXffState @([pscustomobject]@{ logFieldName = 'x-forwarded-for'; sourceName = 'X-Real-IP'; sourceType = 'RequestHeader' })) -like 'Conflict:*') 'The unique field name is compared without regard to case.'
+Assert ((ConvertTo-WelaIisEventLogText ([pscustomobject]@{ Enabled = $false; MaxSize = 102400000 })) -ceq 'Enabled=False;MaxSize=102400000') 'Sizes that are not 64 KB multiples are kept exactly.'
+$s = Get-WelaIisEventLogScope $WelaIisEventLogs[1] ([pscustomobject]@{ Exists = $true; Enabled = $true; MaxSize = 128MB })
+Assert ($s.Status -ceq 'AlreadyCompliant' -and $s.After -ceq "Enabled=True;MaxSize=$(128MB)") 'An enabled 128 MB log is compliant.'
+foreach ($bad in @('Enabled=true;MaxSize=1', 'Enabled=True;MaxSize=0', 'Enabled=True;MaxSize=1;x', "Enabled=True;MaxSize=1`n")) {
+    $threw = $false
+    try { Set-WelaIisEventLogText $configLog $bad } catch { $threw = $true }
+    Assert $threw "Invalid event log state '$bad' is refused."
+}
+foreach ($key in @('EventLog:Security', 'EventLog:microsoft-iis-logging/logs', 'IIS')) {
+    $threw = $false
+    try { $null = Get-WelaIisEventLogDefinition $key } catch { $threw = $true }
+    Assert $threw "Backup key $key cannot choose a channel."
+}
+Assert ((Get-WelaIisDfirArguments 'logFile' ([pscustomobject]@{ logExtFileFlags = 'Date, Time'; logTargetW3C = 'File' }) @('Host', 'logTargetW3C includes ETW', 'X-Forwarded-For (custom field)')) -join ' ' -ceq "/logFile.logExtFileFlags:Date,Time,$dfirFields /logFile.logTargetW3C:File,ETW /+logFile.customFields.[logFieldName='X-Forwarded-For',sourceName='X-Forwarded-For',sourceType='RequestHeader']") 'Site arguments use the appcmd syntax verified on IIS 10.'
 
 [Console]::WriteLine("PASS: $script:assertions IIS auditing assertions.")
 exit 0

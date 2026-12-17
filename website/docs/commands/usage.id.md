@@ -35,7 +35,7 @@ Periksa ukuran file log peristiwa Windows dengan rekomendasi Yamato Security dan
 
 ## audit-iis
 
-Memeriksa log W3C IIS dan audit Windows tanpa mengubah pengaturan.
+Memeriksa log W3C IIS dan audit Windows tanpa mengubah pengaturan. Perintah ini juga menampilkan pencatatan log yang disarankan untuk investigasi: kolom W3C tambahan, X-Forwarded-For, salinan ETW dari log permintaan, dan log konfigurasi IIS.
 
 `.\WELA.ps1 audit-iis`
 
@@ -70,7 +70,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ## configure-iis
 
-Mengatur pencatatan log IIS dan audit Windows terkait.
+Mengatur pencatatan log IIS dan audit Windows terkait. Grup `DfirLogging` menambahkan kolom W3C yang disarankan dan kolom kustom X-Forwarded-For, juga menulis permintaan ke ETW, serta mengaktifkan log peristiwa `Microsoft-IIS-Logging/Logs` dan `Microsoft-IIS-Configuration/Operational`.
 
 `.\WELA.ps1 configure-iis`
 
@@ -82,7 +82,7 @@ Mengatur kebijakan audit dan entri SACL pada objek yang dipilih.
 
 ### Pencadangan dan pemulihan
 
-Jalankan perintah sebagai administrator. Kedua perintah konfigurasi mencadangkan pengaturan terkait secara lokal. Gunakan ID cadangan dari perintah yang sesuai di komputer yang sama. Pemulihan `W3cLogging` menghentikan IIS dan mengembalikan konfigurasi IIS di seluruh server.
+Jalankan perintah sebagai administrator. Kedua perintah konfigurasi mencadangkan pengaturan terkait secara lokal. Gunakan ID cadangan dari perintah yang sesuai di komputer yang sama. `W3cLogging` dan `DfirLogging` menggunakan satu cadangan AppCmd. WELA hanya memulihkannya jika grup yang dipilih mengubah konfigurasi IIS. Pemulihan ini menghentikan IIS dan mengembalikan konfigurasi IIS di seluruh server. IIS tetap berjalan jika hanya pengaturan log peristiwa yang dipulihkan.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

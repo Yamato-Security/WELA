@@ -35,7 +35,7 @@
 
 ## audit-iis
 
-以唯讀方式檢查 IIS W3C 記錄及 Windows 稽核設定。
+以唯讀方式檢查 IIS W3C 記錄及 Windows 稽核設定。也會列出調查時建議的記錄設定：其他 W3C 欄位、X-Forwarded-For、要求記錄的 ETW 副本，以及 IIS 設定記錄。
 
 `.\WELA.ps1 audit-iis`
 
@@ -70,7 +70,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ## configure-iis
 
-設定 IIS 記錄及相關的 Windows 稽核功能。
+設定 IIS 記錄及相關的 Windows 稽核功能。`DfirLogging` 群組會加入建議的 W3C 欄位與 X-Forwarded-For 自訂欄位，同時將要求寫入 ETW，並啟用 `Microsoft-IIS-Logging/Logs` 與 `Microsoft-IIS-Configuration/Operational` 事件記錄。
 
 `.\WELA.ps1 configure-iis`
 
@@ -82,7 +82,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ### 備份與還原
 
-請以系統管理員身分執行。這兩個設定命令會分別在本機備份要變更的設定。請在同一部電腦上使用對應命令的備份 ID。還原 `W3cLogging` 會停止 IIS，並還原整部伺服器的 IIS 設定。
+請以系統管理員身分執行。這兩個設定命令會分別在本機備份要變更的設定。請在同一部電腦上使用對應命令的備份 ID。`W3cLogging` 和 `DfirLogging` 共用一份 AppCmd 備份。只有所選群組曾變更 IIS 設定時，WELA 才會還原此備份。這項操作會停止 IIS，並還原整部伺服器的 IIS 設定。若只還原事件記錄設定，IIS 會繼續執行。
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
