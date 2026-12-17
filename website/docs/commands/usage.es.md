@@ -82,7 +82,7 @@ Configura la directiva de auditoría y las entradas SACL específicas.
 
 ### Copia de seguridad y restauración
 
-Ejecute los comandos como administrador. Ambos comandos de configuración guardan una copia local de los ajustes afectados. Use el ID del comando correspondiente en el mismo equipo. Restaurar `W3cLogging` o `DfirLogging` (ambos usan la copia de seguridad de AppCmd) detiene IIS y revierte la configuración de IIS de todo el servidor.
+Ejecute los comandos como administrador. Ambos comandos de configuración guardan una copia local de los ajustes afectados. Use el ID del comando correspondiente en el mismo equipo. `W3cLogging` y `DfirLogging` comparten una copia de seguridad de AppCmd. WELA solo la restaura si el grupo seleccionado modificó la configuración de IIS. Esta operación detiene IIS y revierte la configuración de IIS de todo el servidor. Si solo se restauran los ajustes de los registros de eventos, IIS sigue en ejecución.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

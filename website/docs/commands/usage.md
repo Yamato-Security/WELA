@@ -376,7 +376,7 @@ this information cannot be recovered later if IIS did not log it.
 
 | Setting | Why |
 | --- | --- |
-| Custom field `X-Forwarded-For` (request header) | Behind a load balancer, reverse proxy, WAF or CDN, `c-ip` is the proxy, so this header is often the only record of the real client. |
+| Custom field `X-Forwarded-For` (request header) | When `c-ip` identifies a proxy, this header can help trace the client. Only trust addresses added by a known proxy. Clients can supply their own values. |
 | `sc-bytes`, `cs-bytes` | Data volume: exfiltration, large uploads, web shells being written. |
 | `cs-host` | Which virtual host was targeted on a shared binding, and Host header tricks. |
 | `s-ip`, `s-port` | Which binding was hit on servers with several addresses or unusual ports. |
@@ -396,8 +396,8 @@ server variable, counts under any name.
   fields or write to ETW. WELA shows these cases as `[UNSUPPORTED]`, which is not an error. Per-site
   logging supports both, but WELA does not change the central logging mode for you.
 - An event log that is not registered on the host is also `[UNSUPPORTED]`.
-- A custom field named `X-Forwarded-For` that logs a different source is `[BLOCKED]`. WELA does not
-  replace it.
+- If a field named `X-Forwarded-For` logs another source, WELA reports `[BLOCKED]` even when a
+  different column records the correct header. WELA preserves both fields.
 - `cs(Cookie)` stays off because it is large and contains session tokens. If you need it, add
   `Cookie` to the log fields yourself.
 
@@ -456,8 +456,9 @@ arguments before checking the host. Use `audit-iis` to preview the settings. WEL
   to the site defaults (or to the central W3C log), adds `ETW` to `logTargetW3C` and adds an
   `X-Forwarded-For` custom field (`sourceType` `RequestHeader`) to the site defaults. A site with its own
   custom field list does not use the site defaults' custom fields, so WELA adds `X-Forwarded-For` to
-  that list. A site with its own field list or log target gets the missing values in its own
-  settings. Sites that inherit a setting keep inheriting it, and existing fields and custom fields
+  that list. When the lists initially match, WELA rechecks the sites after updating the defaults
+  and adds the header only where it is still missing. A site with its own field list or log target
+  gets the missing values in its own settings. Sites that inherit a setting keep inheriting it, and existing fields and custom fields
   are kept. It then enables `Microsoft-IIS-Logging/Logs` and `Microsoft-IIS-Configuration/Operational`
   and raises their maximum size to 128 MB. A larger log keeps its size. `W3cLogging` alone does not
   add these settings, and `DfirLogging` alone does not add the fields the rules need.
@@ -475,7 +476,7 @@ This keeps the privilege WELA enables to read audit entries scoped to that proce
   all requests. Query strings can contain sensitive values, and changing the format or fields
   can affect log consumers.
 - `DfirLogging` adds client addresses (`X-Forwarded-For`), referring pages and host names to the
-  logs. Check your privacy requirements. Each IIS event log can use up to 128 MB of disk space.
+  logs. Check your privacy requirements. Allow at least 128 MB for each IIS event log.
   IIS writes logs with custom fields to a new file with an `_x` suffix, such as `u_ex261217_x.log`.
 - Schedule a maintenance window if you may need to restore IIS. Avoid concurrent configuration
   changes while WELA runs.
@@ -492,7 +493,12 @@ command WELA prints. Backups are local to the server.
 | `AuditPolicy` | The File System and Registry success audit settings and the previous audit precedence value, including an absent value. Failure auditing and unrelated subcategories are left alone. |
 | `Sacl` | The original audit entries on the affected files and registry keys. The owner and access permissions are preserved. |
 | `W3cLogging` | A native AppCmd backup with the same ID. **[AppCmd restore stops IIS](https://learn.microsoft.com/en-us/iis/get-started/getting-started-with-iis/getting-started-with-appcmdexe)** and restores server-wide IIS configuration, including settings unrelated to logging. |
-| `DfirLogging` | The previous enabled state and maximum size of the two IIS event logs. The recommended W3C settings are in the same AppCmd backup, so selecting `DfirLogging` also restores it and stops IIS when that run changed IIS settings. |
+| `DfirLogging` | WELA restores each event log's enabled state and maximum size in one update. It also restores the AppCmd backup if `DfirLogging` changed IIS settings. |
+
+WELA records which groups actually changed the IIS configuration. If `DfirLogging` changed only
+the two Windows event logs, restoring it leaves IIS running and preserves any `W3cLogging` changes.
+If both groups changed IIS, selecting either restores the **same server-wide AppCmd backup**.
+The restore plan lists both groups together. Older backups treat IIS changes as `W3cLogging`.
 
 From elevated 64-bit PowerShell on the original server, list the IDs and choose the one printed by
 the run you want to undo. Replace the example ID with that exact value.

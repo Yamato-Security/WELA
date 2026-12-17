@@ -82,7 +82,7 @@ Mengatur kebijakan audit dan entri SACL pada objek yang dipilih.
 
 ### Pencadangan dan pemulihan
 
-Jalankan perintah sebagai administrator. Kedua perintah konfigurasi mencadangkan pengaturan terkait secara lokal. Gunakan ID cadangan dari perintah yang sesuai di komputer yang sama. Pemulihan `W3cLogging` atau `DfirLogging` (keduanya memakai cadangan AppCmd) menghentikan IIS dan mengembalikan konfigurasi IIS di seluruh server.
+Jalankan perintah sebagai administrator. Kedua perintah konfigurasi mencadangkan pengaturan terkait secara lokal. Gunakan ID cadangan dari perintah yang sesuai di komputer yang sama. `W3cLogging` dan `DfirLogging` menggunakan satu cadangan AppCmd. WELA hanya memulihkannya jika grup yang dipilih mengubah konfigurasi IIS. Pemulihan ini menghentikan IIS dan mengembalikan konfigurasi IIS di seluruh server. IIS tetap berjalan jika hanya pengaturan log peristiwa yang dipulihkan.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

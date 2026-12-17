@@ -82,7 +82,7 @@ Configure la stratégie d’audit et les entrées SACL ciblées.
 
 ### Sauvegarde et restauration
 
-Exécutez les commandes en tant qu’administrateur. Les deux commandes de configuration sauvegardent les paramètres concernés localement. Utilisez l’identifiant de la commande correspondante sur le même ordinateur. La restauration de `W3cLogging` ou de `DfirLogging` (qui utilisent tous deux la sauvegarde AppCmd) arrête IIS et rétablit la configuration IIS de tout le serveur.
+Exécutez les commandes en tant qu’administrateur. Les deux commandes de configuration sauvegardent les paramètres concernés localement. Utilisez l’identifiant de la commande correspondante sur le même ordinateur. `W3cLogging` et `DfirLogging` partagent une sauvegarde AppCmd. WELA ne la restaure que si le groupe sélectionné a modifié la configuration IIS. Cette opération arrête IIS et rétablit sa configuration sur tout le serveur. IIS continue de fonctionner si seuls les paramètres des journaux d’événements sont restaurés.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

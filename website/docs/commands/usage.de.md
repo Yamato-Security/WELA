@@ -82,7 +82,7 @@ Konfiguriert die Überwachungsrichtlinie und gezielte SACL-Einträge.
 
 ### Sicherung und Wiederherstellung
 
-Führen Sie die Befehle als Administrator aus. Beide Konfigurationsbefehle sichern die betroffenen Einstellungen lokal. Verwenden Sie die ID des jeweiligen Befehls auf demselben Computer. Die Wiederherstellung von `W3cLogging` oder `DfirLogging` (beide verwenden die AppCmd-Sicherung) stoppt IIS und setzt die serverweite IIS-Konfiguration zurück.
+Führen Sie die Befehle als Administrator aus. Beide Konfigurationsbefehle sichern die betroffenen Einstellungen lokal. Verwenden Sie die ID des jeweiligen Befehls auf demselben Computer. `W3cLogging` und `DfirLogging` teilen sich eine AppCmd-Sicherung. WELA spielt sie nur ein, wenn die ausgewählte Gruppe die IIS-Konfiguration geändert hat. Dabei wird IIS angehalten und die IIS-Konfiguration des gesamten Servers zurückgesetzt. Werden nur Einstellungen der Ereignisprotokolle wiederhergestellt, läuft IIS weiter.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

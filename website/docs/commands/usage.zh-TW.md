@@ -82,7 +82,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ### 備份與還原
 
-請以系統管理員身分執行。這兩個設定命令會分別在本機備份要變更的設定。請在同一部電腦上使用對應命令的備份 ID。還原 `W3cLogging` 或 `DfirLogging`（兩者使用同一份 AppCmd 備份）會停止 IIS，並還原整部伺服器的 IIS 設定。
+請以系統管理員身分執行。這兩個設定命令會分別在本機備份要變更的設定。請在同一部電腦上使用對應命令的備份 ID。`W3cLogging` 和 `DfirLogging` 共用一份 AppCmd 備份。只有所選群組曾變更 IIS 設定時，WELA 才會還原此備份。這項操作會停止 IIS，並還原整部伺服器的 IIS 設定。若只還原事件記錄設定，IIS 會繼續執行。
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

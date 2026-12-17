@@ -82,7 +82,7 @@ IIS 로깅과 관련 Windows 감사를 설정합니다. `DfirLogging` 그룹은 
 
 ### 백업 및 복원
 
-관리자 권한으로 실행하세요. 두 설정 명령은 변경할 설정을 각각 로컬에 백업합니다. 같은 컴퓨터에서 해당 명령의 백업 ID를 사용하세요. `W3cLogging` 또는 `DfirLogging`을 복원하면(둘 다 AppCmd 백업을 사용합니다) IIS가 중지되고 서버 전체의 IIS 구성이 이전 상태로 돌아갑니다.
+관리자 권한으로 실행하세요. 두 설정 명령은 변경할 설정을 각각 로컬에 백업합니다. 같은 컴퓨터에서 해당 명령의 백업 ID를 사용하세요. `W3cLogging`과 `DfirLogging`은 하나의 AppCmd 백업을 공유합니다. 선택한 그룹이 IIS 구성을 변경한 경우에만 이 백업을 복원합니다. 이때 IIS가 중지되고 서버 전체의 IIS 구성이 이전 상태로 돌아갑니다. 이벤트 로그 설정만 복원할 때는 IIS가 계속 실행됩니다.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

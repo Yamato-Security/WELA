@@ -82,7 +82,7 @@ Denetim ilkesini ve hedeflenen SACL girdilerini yapılandırır.
 
 ### Yedekleme ve geri yükleme
 
-Komutları yönetici olarak çalıştırın. Her iki yapılandırma komutu da etkilenen ayarları yerel olarak yedekler. Aynı bilgisayarda ilgili komutun yedek kimliğini kullanın. `W3cLogging` veya `DfirLogging` geri yüklendiğinde (ikisi de AppCmd yedeğini kullanır) IIS durur ve sunucu genelindeki IIS yapılandırması eski haline döner.
+Komutları yönetici olarak çalıştırın. Her iki yapılandırma komutu da etkilenen ayarları yerel olarak yedekler. Aynı bilgisayarda ilgili komutun yedek kimliğini kullanın. `W3cLogging` ve `DfirLogging` aynı AppCmd yedeğini paylaşır. WELA bu yedeği yalnızca seçilen grup IIS yapılandırmasını değiştirdiyse geri yükler. Bu işlem IIS’yi durdurur ve sunucu genelindeki IIS yapılandırmasını eski haline döndürür. Yalnızca olay günlüğü ayarları geri yüklenirse IIS çalışmaya devam eder.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`
