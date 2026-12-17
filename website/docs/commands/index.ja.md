@@ -5,7 +5,7 @@
 | コマンド | 確認対象 |
 | --- | --- |
 | [`audit-filesize`](usage.ja.md#audit-filesize) | Windowsイベントログのサイズ |
-| [`audit-iis`](usage.ja.md#audit-iis) | IISのW3Cログ、監査ポリシー、ASP.NETの監査エントリ |
+| [`audit-iis`](usage.ja.md#audit-iis) | IISのW3Cログ、監査ポリシー、ASP.NETの監査エントリ、調査に役立つ推奨ログ |
 | [`audit-sacl`](usage.ja.md#audit-sacl) | ファイルとレジストリの監査状況。対象別・ルール別のCSV出力にも対応 |
 | [`audit-settings`](usage.ja.md#audit-settings) | Windowsのログ設定とベースラインの差異 |
 
@@ -14,7 +14,7 @@
 | コマンド | 変更対象 |
 | --- | --- |
 | [`configure`](usage.ja.md#configure) | Windowsの推奨ログ設定の適用、バックアップ、復元 |
-| [`configure-iis`](usage.ja.md#configure-iis) | IISのリクエストログと関連するWindowsの監査設定 |
+| [`configure-iis`](usage.ja.md#configure-iis) | IISのリクエストログ、関連するWindowsの監査設定、調査に役立つ推奨ログ |
 | [`configure-sacl`](usage.ja.md#configure-sacl) | オブジェクトアクセスの監査ポリシーと、対象ファイル・レジストリキーの監査エントリ |
 | [`update-rules`](usage.ja.md#update-rules) | WELAのローカルルール設定ファイル |
 

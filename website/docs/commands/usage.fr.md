@@ -35,7 +35,7 @@ Vérifier la taille des fichiers du journal d'événements Windows avec les reco
 
 ## audit-iis
 
-Vérifie la journalisation W3C d’IIS et l’audit Windows en lecture seule.
+Vérifie la journalisation W3C d’IIS et l’audit Windows en lecture seule. Elle indique aussi la journalisation recommandée pour les investigations : des champs W3C supplémentaires, X-Forwarded-For, une copie ETW du journal des requêtes et le journal de configuration d’IIS.
 
 `.\WELA.ps1 audit-iis`
 
@@ -70,7 +70,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ## configure-iis
 
-Configure les journaux IIS et l’audit Windows associé.
+Configure les journaux IIS et l’audit Windows associé. Le groupe `DfirLogging` ajoute les champs W3C recommandés et le champ personnalisé X-Forwarded-For, envoie aussi les requêtes vers ETW et active les journaux d’événements `Microsoft-IIS-Logging/Logs` et `Microsoft-IIS-Configuration/Operational`.
 
 `.\WELA.ps1 configure-iis`
 
@@ -82,7 +82,7 @@ Configure la stratégie d’audit et les entrées SACL ciblées.
 
 ### Sauvegarde et restauration
 
-Exécutez les commandes en tant qu’administrateur. Les deux commandes de configuration sauvegardent les paramètres concernés localement. Utilisez l’identifiant de la commande correspondante sur le même ordinateur. La restauration de `W3cLogging` arrête IIS et rétablit la configuration IIS de tout le serveur.
+Exécutez les commandes en tant qu’administrateur. Les deux commandes de configuration sauvegardent les paramètres concernés localement. Utilisez l’identifiant de la commande correspondante sur le même ordinateur. La restauration de `W3cLogging` ou de `DfirLogging` (qui utilisent tous deux la sauvegarde AppCmd) arrête IIS et rétablit la configuration IIS de tout le serveur.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

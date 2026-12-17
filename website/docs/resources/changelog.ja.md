@@ -3,6 +3,12 @@
 !!! info "情報"
     このページはプロジェクトの [`CHANGELOG.md`](https://github.com/Yamato-Security/WELA/blob/main/CHANGELOG-Japanese.md) を反映したものです。ダウンロードは [リリースページ](https://github.com/Yamato-Security/WELA/releases) をご覧ください。
 
+## 3.2.0 [2026/xx/xx] - IIS Armageddon リリース
+
+**改善:**
+
+- `audit-iis`で、侵害されたWebサーバーの調査に役立つIISのログ設定も確認し、`configure-iis`で設定するようにした。対象は、W3Cフィールドの`sc-bytes`、`cs-bytes`、`cs-host`、`s-ip`、`s-port`、`cs(Referer)`、`cs-version`、`s-computername`、プロキシの背後にある実際のクライアントを記録する`X-Forwarded-For`カスタムフィールド、すべてのリクエストの記録を`Microsoft-IIS-Logging/Logs`イベントログにも残すETWへの出力、モジュールやハンドラーの追加などの構成変更を記録する`Microsoft-IIS-Configuration/Operational`ログである。両方のイベントログの最大サイズは128 MB以上にする。これらの推奨設定は、Kumadeの`sigma-scan`に必要なフィールドとは別の出力セクションと`-Control DfirLogging`グループで扱う。既存のフィールドとカスタムフィールドは残し、セントラルW3CログやIIS 8.0以前で保存できない設定は未対応として報告する。 (#523) (@YamatoSecurity)
+
 ## 3.1.0 [2026/12/14] - IIS Armageddon リリース
 
 **改善:**

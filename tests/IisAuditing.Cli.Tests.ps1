@@ -13,9 +13,11 @@ function Wela([string[]]$Arguments) {
 $r = Wela @('configure-iis', '-Help')
 Assert ($r.ExitCode -eq 0 -and $r.Output -match 'Usage: \./WELA\.ps1 configure-iis' -and $r.Output -match 'never installs') 'Help describes the command and exits 0.'
 Assert ($r.Output -match '-Backup' -and $r.Output -match 'ListBackups' -and $r.Output -match 'stops IIS') 'Help explains named rollback and downtime.'
+Assert ($r.Output -match 'default: AuditPolicy,Sacl,W3cLogging,DfirLogging' -and $r.Output -match 'X-Forwarded-For' -and $r.Output -match 'IIS-Configuration event log') 'Help lists DfirLogging as a default group and what it changes.'
 $r = Wela @('audit-iis', '-Help')
 Assert ($r.ExitCode -eq 0 -and $r.Output -match 'Read-only' -and $r.Output -notmatch '-Action') 'Audit has no configuration modes.'
 Assert ($r.Output -match 'Central W3C.*s-sitename.*SiteName') 'Help identifies the extra site field for central W3C logging.'
+Assert ($r.Output -match 'recommended for investigations' -and $r.Output -match 'X-Forwarded-For') 'Audit help mentions the separate DFIR section.'
 $r = Wela @('help')
 foreach ($cmd in 'audit-iis','audit-sacl','configure-iis','configure-sacl') {
     Assert ($r.Output -match "WELA.ps1 $cmd") "The command list includes $cmd."
@@ -59,6 +61,10 @@ foreach ($case in @(
     @{ Args = @('configure-sacl', '-Action', 'ListBackups', '-MigrateServiceAuditing'); Pattern = 'apply only' },
     @{ Args = @('configure-sacl', '-Control', 'AuditPolicy', '-IncludeNoisy'); Pattern = 'apply only' },
     @{ Args = @('configure-sacl', '-Control', 'W3cLogging'); Pattern = 'Invalid -Control' },
+    @{ Args = @('configure-sacl', '-Control', 'DfirLogging'); Pattern = 'Invalid -Control' },
+    @{ Args = @('configure-iis', '-Action', 'Configure', '-Control', 'DfirLogging,Bogus'); Pattern = "Invalid -Control 'Bogus'" },
+    @{ Args = @('configure-iis', '-Action', 'Configure', '-Control', 'dfir'); Pattern = "Invalid -Control 'dfir'" },
+    @{ Args = @('audit-iis', '-Control', 'DfirLogging'); Pattern = 'configuration option' },
     @{ Args = @('configure-sacl', '-Action', 'Restore', '-Backup', 'WELA-SACL-20261213-010000-abcdef012345', '-IncludeNoisy'); Pattern = 'apply only' },
     @{ Args = @('configure-sacl', '-WhatIf'); Pattern = 'Unexpected arguments' },
     @{ Args = @('iis-auditing'); Pattern = 'audit-iis' },
@@ -77,6 +83,8 @@ foreach ($empty in @("''", '@()', '$null')) {
 if (($null -ne $IsWindows) -and -not $IsWindows) {
     $r = Wela @('configure-iis')
     Assert ($r.ExitCode -eq 1 -and $r.Output -match 'can only run on Windows') 'Other platforms are refused.'
+    $r = Wela @('configure-iis', '-Control', 'DfirLogging', '-Auto')
+    Assert ($r.ExitCode -eq 1 -and $r.Output -match 'can only run on Windows' -and $r.Output -notmatch 'Invalid -Control') 'DfirLogging is accepted as a control.'
 }
 
 Write-Host "PASS: $script:assertions IIS and SACL CLI assertions."

@@ -35,7 +35,7 @@ Yamato Security의 권장 설정으로 Windows 이벤트 로그 파일 크기를
 
 ## audit-iis
 
-설정을 변경하지 않고 IIS W3C 로깅과 Windows 감사를 확인합니다.
+설정을 변경하지 않고 IIS W3C 로깅과 Windows 감사를 확인합니다. 조사에 권장되는 로깅도 함께 표시합니다. 추가 W3C 필드, X-Forwarded-For, 요청 로그의 ETW 사본, IIS 구성 로그가 여기에 해당합니다.
 
 `.\WELA.ps1 audit-iis`
 
@@ -70,7 +70,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ## configure-iis
 
-IIS 로깅과 관련 Windows 감사를 설정합니다.
+IIS 로깅과 관련 Windows 감사를 설정합니다. `DfirLogging` 그룹은 권장 W3C 필드와 X-Forwarded-For 사용자 지정 필드를 추가하고, 요청을 ETW에도 기록하며, `Microsoft-IIS-Logging/Logs`와 `Microsoft-IIS-Configuration/Operational` 이벤트 로그를 활성화합니다.
 
 `.\WELA.ps1 configure-iis`
 
@@ -82,7 +82,7 @@ IIS 로깅과 관련 Windows 감사를 설정합니다.
 
 ### 백업 및 복원
 
-관리자 권한으로 실행하세요. 두 설정 명령은 변경할 설정을 각각 로컬에 백업합니다. 같은 컴퓨터에서 해당 명령의 백업 ID를 사용하세요. `W3cLogging`을 복원하면 IIS가 중지되고 서버 전체의 IIS 구성이 이전 상태로 돌아갑니다.
+관리자 권한으로 실행하세요. 두 설정 명령은 변경할 설정을 각각 로컬에 백업합니다. 같은 컴퓨터에서 해당 명령의 백업 ID를 사용하세요. `W3cLogging` 또는 `DfirLogging`을 복원하면(둘 다 AppCmd 백업을 사용합니다) IIS가 중지되고 서버 전체의 IIS 구성이 이전 상태로 돌아갑니다.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

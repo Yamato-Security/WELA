@@ -35,7 +35,7 @@
 
 ## audit-iis
 
-يفحص تسجيل IIS بتنسيق W3C وتدقيق Windows دون تغيير الإعدادات.
+يفحص تسجيل IIS بتنسيق W3C وتدقيق Windows دون تغيير الإعدادات. ويعرض أيضًا التسجيل الموصى به للتحقيقات: حقول W3C إضافية، وX-Forwarded-For، ونسخة ETW من سجل الطلبات، وسجل إعدادات IIS.
 
 `.\WELA.ps1 audit-iis`
 
@@ -70,7 +70,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ## configure-iis
 
-يضبط تسجيل IIS وتدقيق Windows المرتبط به.
+يضبط تسجيل IIS وتدقيق Windows المرتبط به. تضيف المجموعة `DfirLogging` حقول W3C الموصى بها والحقل المخصص X-Forwarded-For، وتكتب الطلبات إلى ETW أيضًا، وتفعّل سجلي الأحداث `Microsoft-IIS-Logging/Logs` و`Microsoft-IIS-Configuration/Operational`.
 
 `.\WELA.ps1 configure-iis`
 
@@ -82,7 +82,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ### النسخ الاحتياطي والاستعادة
 
-شغّل الأوامر بصلاحيات المسؤول. يحفظ كل أمر من أمري التكوين نسخة احتياطية محلية من الإعدادات المعنية. استخدم معرّف النسخة الاحتياطية للأمر المناسب على الجهاز نفسه. تؤدي استعادة `W3cLogging` إلى إيقاف IIS وإرجاع إعدادات IIS على مستوى الخادم بأكمله.
+شغّل الأوامر بصلاحيات المسؤول. يحفظ كل أمر من أمري التكوين نسخة احتياطية محلية من الإعدادات المعنية. استخدم معرّف النسخة الاحتياطية للأمر المناسب على الجهاز نفسه. تؤدي استعادة `W3cLogging` أو `DfirLogging` (وكلتاهما تستخدم نسخة AppCmd الاحتياطية) إلى إيقاف IIS وإرجاع إعدادات IIS على مستوى الخادم بأكمله.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

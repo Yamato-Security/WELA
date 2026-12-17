@@ -35,7 +35,7 @@ Verifique o tamanho do arquivo do log de eventos do Windows com as recomendaçõ
 
 ## audit-iis
 
-Verifica o registro W3C do IIS e a auditoria do Windows em modo somente leitura.
+Verifica o registro W3C do IIS e a auditoria do Windows em modo somente leitura. Também mostra o registro recomendado para investigações: mais campos W3C, X-Forwarded-For, uma cópia ETW do log de solicitações e o log de configuração do IIS.
 
 `.\WELA.ps1 audit-iis`
 
@@ -70,7 +70,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ## configure-iis
 
-Configura os logs do IIS e a auditoria do Windows associada.
+Configura os logs do IIS e a auditoria do Windows associada. O grupo `DfirLogging` adiciona os campos W3C recomendados e o campo personalizado X-Forwarded-For, grava as solicitações também no ETW e habilita os logs de eventos `Microsoft-IIS-Logging/Logs` e `Microsoft-IIS-Configuration/Operational`.
 
 `.\WELA.ps1 configure-iis`
 
@@ -82,7 +82,7 @@ Configura a política de auditoria e as entradas de SACL específicas.
 
 ### Backup e restauração
 
-Execute os comandos como administrador. Os dois comandos de configuração salvam um backup local das configurações afetadas. Use o ID do comando correspondente no mesmo computador. A restauração de `W3cLogging` interrompe o IIS e reverte a configuração do IIS em todo o servidor.
+Execute os comandos como administrador. Os dois comandos de configuração salvam um backup local das configurações afetadas. Use o ID do comando correspondente no mesmo computador. A restauração de `W3cLogging` ou `DfirLogging` (ambos usam o backup do AppCmd) interrompe o IIS e reverte a configuração do IIS em todo o servidor.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

@@ -35,7 +35,7 @@ Windows olay günlüğü dosya boyutunu Yamato Security'nin önerileriyle kontro
 
 ## audit-iis
 
-IIS W3C günlük kaydını ve Windows denetimini ayarları değiştirmeden kontrol eder.
+IIS W3C günlük kaydını ve Windows denetimini ayarları değiştirmeden kontrol eder. Ayrıca incelemeler için önerilen günlük kaydını da listeler: ek W3C alanları, X-Forwarded-For, istek günlüğünün ETW kopyası ve IIS yapılandırma günlüğü.
 
 `.\WELA.ps1 audit-iis`
 
@@ -70,7 +70,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ## configure-iis
 
-IIS günlük kaydını ve ilgili Windows denetimini yapılandırır.
+IIS günlük kaydını ve ilgili Windows denetimini yapılandırır. `DfirLogging` grubu önerilen W3C alanlarını ve X-Forwarded-For özel alanını ekler, istekleri ETW'ye de yazar ve `Microsoft-IIS-Logging/Logs` ile `Microsoft-IIS-Configuration/Operational` olay günlüklerini etkinleştirir.
 
 `.\WELA.ps1 configure-iis`
 
@@ -82,7 +82,7 @@ Denetim ilkesini ve hedeflenen SACL girdilerini yapılandırır.
 
 ### Yedekleme ve geri yükleme
 
-Komutları yönetici olarak çalıştırın. Her iki yapılandırma komutu da etkilenen ayarları yerel olarak yedekler. Aynı bilgisayarda ilgili komutun yedek kimliğini kullanın. `W3cLogging` geri yüklendiğinde IIS durur ve sunucu genelindeki IIS yapılandırması eski haline döner.
+Komutları yönetici olarak çalıştırın. Her iki yapılandırma komutu da etkilenen ayarları yerel olarak yedekler. Aynı bilgisayarda ilgili komutun yedek kimliğini kullanın. `W3cLogging` veya `DfirLogging` geri yüklendiğinde (ikisi de AppCmd yedeğini kullanır) IIS durur ve sunucu genelindeki IIS yapılandırması eski haline döner.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

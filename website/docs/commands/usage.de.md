@@ -35,7 +35,7 @@ Die Dateigröße des Windows-Ereignisprotokolls mit den Empfehlungen von Yamato 
 
 ## audit-iis
 
-Prüft die IIS-W3C-Protokollierung und die Windows-Überwachung ohne Änderungen.
+Prüft die IIS-W3C-Protokollierung und die Windows-Überwachung ohne Änderungen. Zusätzlich zeigt der Befehl die für Untersuchungen empfohlene Protokollierung: weitere W3C-Felder, X-Forwarded-For, eine ETW-Kopie des Anforderungsprotokolls und das IIS-Konfigurationsprotokoll.
 
 `.\WELA.ps1 audit-iis`
 
@@ -70,7 +70,7 @@ $id = Read-Host 'WELA-CONFIG ID'
 
 ## configure-iis
 
-Konfiguriert die IIS-Protokollierung und die zugehörige Windows-Überwachung.
+Konfiguriert die IIS-Protokollierung und die zugehörige Windows-Überwachung. Die Gruppe `DfirLogging` ergänzt die empfohlenen W3C-Felder und das benutzerdefinierte Feld X-Forwarded-For, schreibt Anforderungen zusätzlich nach ETW und aktiviert die Ereignisprotokolle `Microsoft-IIS-Logging/Logs` und `Microsoft-IIS-Configuration/Operational`.
 
 `.\WELA.ps1 configure-iis`
 
@@ -82,7 +82,7 @@ Konfiguriert die Überwachungsrichtlinie und gezielte SACL-Einträge.
 
 ### Sicherung und Wiederherstellung
 
-Führen Sie die Befehle als Administrator aus. Beide Konfigurationsbefehle sichern die betroffenen Einstellungen lokal. Verwenden Sie die ID des jeweiligen Befehls auf demselben Computer. Die Wiederherstellung von `W3cLogging` stoppt IIS und setzt die serverweite IIS-Konfiguration zurück.
+Führen Sie die Befehle als Administrator aus. Beide Konfigurationsbefehle sichern die betroffenen Einstellungen lokal. Verwenden Sie die ID des jeweiligen Befehls auf demselben Computer. Die Wiederherstellung von `W3cLogging` oder `DfirLogging` (beide verwenden die AppCmd-Sicherung) stoppt IIS und setzt die serverweite IIS-Konfiguration zurück.
 
 - `.\WELA.ps1 configure-iis -Action ListBackups`
 - `.\WELA.ps1 configure-iis -Action Restore -Backup <ID>`

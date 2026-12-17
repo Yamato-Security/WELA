@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 3.2.0 [2026/xx/xx] - IIS Armageddon Release
+
+**Improvements:**
+
+- `audit-iis` now also reports, and `configure-iis` enables, the IIS logging that helps when you investigate a compromised web server: the W3C fields `sc-bytes`, `cs-bytes`, `cs-host`, `s-ip`, `s-port`, `cs(Referer)`, `cs-version` and `s-computername`, an `X-Forwarded-For` custom field that records the real client behind a proxy, a copy of every request in the `Microsoft-IIS-Logging/Logs` event log (ETW), and the `Microsoft-IIS-Configuration/Operational` log, which records configuration changes such as an added module or handler. Both event logs are set to at least 128 MB. These recommendations have their own output section and `-Control DfirLogging` group, separate from the fields that Kumade's `sigma-scan` needs. WELA keeps existing fields and custom fields, and reports settings that central W3C logging or IIS 8.0 and earlier cannot store as unsupported. (#523) (@YamatoSecurity)
+
 ## 3.1.0 [2026/12/14] - IIS Armageddon Release
 
 **Improvements:**
